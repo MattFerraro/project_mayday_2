@@ -93,6 +93,29 @@ export function avoidSea(self: SelfState, direction: Vec3, floor = 120): Vec3 {
   return { x: x * n, y, z: z * n };
 }
 
+/**
+ * Turn stick positions (-1..1) into control movements the way a well-trimmed aircraft responds: pulling asks for g,
+ * leaning asks for roll rate, and letting go holds the attitude at any speed, instead of needing constant re-trimming.
+ */
+export function flyByStick(self: SelfState, stick: { pitch: number; roll: number; yaw: number }): Pick<Command, 'pitch' | 'roll' | 'yaw'> {
+  const { spec, omega } = self, speed = Math.max(self.speed, 30), brisk = clamp(speed / 95, 0.3, 1);
+  const mass = spec.mass + self.bombs * (spec.bombs?.mass ?? 0);
+  const gPerAlpha = (0.5 * airDensity(self.altitude) * speed * speed * spec.wingArea * wingSlope(spec)) / (mass * GRAVITY);
+  const flapped = 0.03 + FLAP_INCIDENCE * self.flaps, stall = stallAlpha(spec);
+  // The last tenth of back stick goes past the stall: a pilot is allowed to make that mistake.
+  const most = Math.min(8, gPerAlpha * (stall * 1.12 + flapped)), least = Math.max(-3, -gPerAlpha * stall * 0.7);
+  const level = self.up.y;
+  const g = stick.pitch >= 0 ? level + stick.pitch * Math.max(most - level, 0) : level + stick.pitch * Math.max(level - least, 0);
+  const pitchRate = ((g - level) * GRAVITY) / speed;
+  const alpha = clamp(g / gPerAlpha - flapped, -stall, stall * 1.12);
+  const pitch = (alpha - TRIM_ALPHA) * stickPerAlpha(spec) + (spec.tailArm / speed / 0.22) * pitchRate + (pitchRate - omega.x) * 0.45 + (alpha - self.alpha) * 0.8;
+  const fullStickRate = (spec.aileronPower * speed) / (spec.wingSpan * 0.43);
+  const roll = stick.roll + (stick.roll * fullStickRate + omega.z) * 0.12;
+  const slip = dot(self.airVelocity, self.right) / speed;
+  const yaw = stick.yaw + (1 - Math.abs(stick.yaw)) * (slip * 1.5 + (omega.y * 1.5) / brisk);
+  return { pitch: clamp(pitch, -1, 1), roll: clamp(roll, -1, 1), yaw: clamp(yaw, -1, 1) };
+}
+
 /** Extra upward g to hold when low, for `steer`. */
 export const seaBias = (self: SelfState, floor = 120): number =>
   2 * (1 - smoothstep(floor * 0.5, floor * 2 + Math.max(0, -self.velocity.y) * 4, self.altitude));

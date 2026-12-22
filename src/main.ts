@@ -12,6 +12,7 @@ import { makeBackground } from './view/environment.ts';
 import { shared } from './view/glsl.ts';
 import { Hud } from './view/hud.ts';
 import { HumanPilot } from './view/human.ts';
+import { type Action, Joystick, JoystickSetup, findPad, padName } from './view/joystick.ts';
 import { Pipeline } from './view/pipeline.ts';
 import { makeNoise, makeWaves } from './view/textures.ts';
 
@@ -43,6 +44,11 @@ scene.add(background, view.group);
 const pipeline = new Pipeline(renderer);
 const hud = new Hud($<HTMLCanvasElement>('hud'));
 const sound = new Sound();
+
+const joystick = new Joystick();
+const setup = new JoystickSetup($('joystick'), () => joystick.forget());
+$('setup-stick').addEventListener('click', () => setup.show());
+let stickHeld = new Set<Action>(), hat: number | null = null;
 
 type View = 'chase' | 'cockpit' | 'orbit' | 'flyby' | 'island';
 let world!: World, human: HumanPilot | null = null, focus = 0, playing = false, paused = false, speed = 1, showHud = true;
@@ -133,11 +139,12 @@ function placeCamera(dt: number): void {
     view.hiddenAircraft = focus;
     camera.position.copy(p).addScaledVector(up, 0.95).addScaledVector(forward, 0.1);
     camera.up.copy(up);
-    camera.lookAt(camera.position.clone().addScaledVector(forward, lookBack ? -10 : 10));
+    camera.lookAt(camera.position.clone().add(forward.clone().multiplyScalar(lookBack ? -10 : 10).applyAxisAngle(up, hat === null ? 0 : -hat)));
   } else if (viewMode === 'chase') {
     const want = flying ? new THREE.Vector3(human!.aim.x, human!.aim.y, human!.aim.z) : forward;
     smoothForward.lerp(want, 1 - Math.exp(-dt * (flying ? 14 : 3))).normalize();
-    const look = lookBack ? smoothForward.clone().negate() : smoothForward;
+    const look = lookBack ? smoothForward.clone().negate() : smoothForward.clone();
+    if (hat !== null) look.applyAxisAngle(new THREE.Vector3(0, 1, 0), -hat); // the hat looks around
     // Sit higher and closer on deck, clear of whoever is parked behind.
     const parked = a.deck >= 0 && !a.wire ? 1 : 0;
     deckView += (parked - deckView) * (dt ? 1 - Math.exp(-dt * 1.2) : 0);
@@ -185,7 +192,7 @@ function updateScore(): void {
     status.textContent = `${mode === 'deck' || mode === 'launch' || mode === 'landing' ? 'Time is up' : `${mine} (${world.result.reason})`}. Press Enter to go again, or Escape for the menu.`;
   } else if (paused) status.textContent = 'Paused. Press P to carry on.';
   else if (human && a.pilot === 'human' && (a.status === 'alive' || a.status === 'hangar'))
-    status.textContent = document.pointerLockElement ? '' : 'Click to capture the mouse';
+    status.textContent = document.pointerLockElement || human.source === 'stick' ? '' : 'Click to capture the mouse';
   else status.textContent = `Watching ${label(focus)}${speed !== 1 ? `, ${speed}× speed` : ''}`;
 }
 
@@ -222,8 +229,29 @@ function frame(now: number): void {
   requestAnimationFrame(frame);
   const dt = Math.min((now - last) / 1000, 0.1);
   last = now;
+  pollJoystick(now / 1000);
   render(dt);
 }
+/** Read the joystick once a frame: axes go to the pilot, button presses to whatever they are assigned to. */
+function pollJoystick(now: number): void {
+  if (setup.open) { setup.frame(now); return; }
+  if (!menu.hidden) {
+    const pad = findPad(), text = pad ? `${padName(pad)} is ready.` : 'Joystick? Plug it in and press a button on it.';
+    if ($('stick').textContent !== text) $('stick').textContent = text;
+    return;
+  }
+  const stick = joystick.read();
+  hat = stick?.hat ?? null;
+  if (human) human.stick = stick;
+  const held = stick?.held ?? new Set<Action>(), pressed = (a: Action) => held.has(a) && !stickHeld.has(a);
+  if (pressed('drop')) human?.dropBomb();
+  if (pressed('landing')) human?.toggleLanding();
+  if (pressed('view')) changeView();
+  if (pressed('fire') && world.result) start();
+  if (held.has('behind') !== stickHeld.has('behind')) lookBack = held.has('behind');
+  stickHeld = held;
+}
+
 function render(dt: number): void {
   const running = playing && !paused;
   if (running) {
@@ -248,6 +276,15 @@ function render(dt: number): void {
   hud.draw(world, camera, world.aircraft[focus], human, showHud && !!menu.hidden);
   sound.frame(world, focus, running && !!menu.hidden && speed <= 2);
   updateScore();
+}
+
+function changeView(): void {
+  const flying = human && world.aircraft[focus].pilot === 'human' && world.aircraft[focus].status === 'alive';
+  const carrier = world.ships.some((s) => s.spec.flightDeck && s.health > 0);
+  const order: View[] = flying ? ['chase', 'cockpit'] : ['orbit', 'chase', 'cockpit', 'flyby', ...(carrier ? ['island' as const] : [])];
+  viewMode = order[(order.indexOf(viewMode) + 1) % order.length];
+  flybyAt.set(0, 0, 0);
+  pipeline.cut();
 }
 
 function start(): void {
@@ -292,13 +329,8 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Space') e.preventDefault();
   if (e.repeat) return;
   const flying = human && world.aircraft[focus].pilot === 'human' && world.aircraft[focus].status === 'alive';
-  if (e.code === 'KeyV') {
-    const carrier = world.ships.some((s) => s.spec.flightDeck && s.health > 0);
-    const order: View[] = flying ? ['chase', 'cockpit'] : ['orbit', 'chase', 'cockpit', 'flyby', ...(carrier ? ['island' as const] : [])];
-    viewMode = order[(order.indexOf(viewMode) + 1) % order.length];
-    flybyAt.set(0, 0, 0);
-    pipeline.cut();
-  } else if (e.code === 'KeyC') lookBack = true;
+  if (e.code === 'KeyV') changeView();
+  else if (e.code === 'KeyC') lookBack = true;
   else if (e.code === 'KeyG') human?.dropBomb();
   else if (e.code === 'KeyL') human?.toggleLanding();
   else if (e.code === 'KeyP') paused = !paused;

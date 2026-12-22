@@ -110,7 +110,7 @@ export class Hud {
       g.stroke();
     }
     const aim = this.project({ x: camera.position.x + human.aim.x * 5000, y: camera.position.y + human.aim.y * 5000, z: camera.position.z + human.aim.z * 5000 }, camera);
-    if (aim.ahead) { g.beginPath(); g.arc(aim.x, aim.y, 20, 0, 7); g.stroke(); }
+    if (aim.ahead && human.source === 'mouse') { g.beginPath(); g.arc(aim.x, aim.y, 20, 0, 7); g.stroke(); }
 
     const target = obs.self.onDeck < 0 && obs.contacts.find((c) => c.team !== focus.team && c.range < 900);
     if (target) {

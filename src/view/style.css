@@ -31,3 +31,13 @@ button:hover { background: #ffe09a; }
 dl { max-width: 620px; columns: 2; column-gap: 32px; font-size: 16px; line-height: 1.75; }
 dl div { break-inside: avoid; display: flex; gap: 10px; }
 dt { font-weight: 700; min-width: 104px; } dd { opacity: .85; }
+.stick { margin: -14px 0 26px; font-size: 17px; }
+.stick button, #joystick button { font-size: 17px; font-weight: 600; height: 36px; padding: 0 16px; color: var(--ink); background: rgba(243, 239, 226, .16); }
+.stick button { margin-left: 8px; }
+.stick button:hover, #joystick button:hover { background: rgba(243, 239, 226, .3); }
+#joystick { position: fixed; inset: 0; display: grid; grid-template-columns: minmax(300px, 560px) minmax(280px, 440px); gap: 64px; align-content: center; justify-content: center; padding: 32px; background: rgba(8, 22, 38, .94); font-size: 19px; }
+#joystick[hidden] { display: none; }
+#joystick h2 { font-size: 42px; line-height: 1.1; margin: 10px 0 14px; min-height: 2.2em; text-wrap: balance; }
+#joystick canvas { position: static; width: 100%; height: 420px; }
+#joystick .row { margin: 24px 0; }
+@media (max-width: 760px) { #joystick { grid-template-columns: 1fr; gap: 24px; } }

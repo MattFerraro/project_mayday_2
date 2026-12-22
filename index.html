@@ -31,6 +31,7 @@
       <label>Battle number <input name="seed" type="number" min="1" value="1"></label>
       <button type="submit">Take off</button>
     </div>
+    <p class="stick"><span id="stick"></span> <button type="button" id="setup-stick">Set up joystick</button></p>
   </form>
   <dl>
     <div><dt>Mouse</dt><dd>aim; the aircraft follows</dd></div>
@@ -47,6 +48,16 @@
     <div><dt>P, H, M</dt><dd>pause, hide display, mute</dd></div>
   </dl>
 </main>
+<section id="joystick" hidden aria-label="Joystick setup">
+  <div>
+    <p data-show="name"></p>
+    <h2 data-show="ask" aria-live="polite"></h2>
+    <p data-show="progress"></p>
+    <p data-show="result"></p>
+    <p class="row"><button type="button" data-do="skip" hidden>Skip</button><button type="button" data-do="again">Start over</button><button type="button" data-do="close">Done</button></p>
+  </div>
+  <canvas></canvas>
+</section>
 <script type="module" src="/src/main.ts"></script>
 </body>
 </html>
