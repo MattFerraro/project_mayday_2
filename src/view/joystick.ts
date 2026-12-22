@@ -114,6 +114,14 @@ export class Calibration {
     if (!this.low.length) { this.since = time; this.low = [...axes]; this.high = [...axes]; }
     axes.forEach((v, i) => { this.low[i] = Math.min(this.low[i], v); this.high[i] = Math.max(this.high[i], v); });
 
+    // Someone who paused part way earlier may show more travel later: keep widening what is already mapped.
+    for (const m of [this.profile.roll, this.profile.pitch, this.profile.yaw, this.profile.throttle]) {
+      if (!m || !this.ignored.has(m.axis)) continue;
+      const v = axes[m.axis], up = m.high > m.low;
+      if (up ? v > m.high : v < m.high) m.high = v;
+      if (up ? v < m.low : v > m.low) { if (m.rest === m.low) m.rest = v; m.low = v; }
+    }
+
     if (step.kind === 'rest') {
       // Something still moving: start this step again. The throttle stays wherever it was left.
       const stickAxes = axes.map((_, i) => i).filter((i) => i !== this.profile.throttle?.axis);

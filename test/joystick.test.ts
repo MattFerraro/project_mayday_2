@@ -35,7 +35,9 @@ describe('joystick setup', () => {
       hold(base.map((v, k) => (k === axis ? to : v)), 0.5);
     };
     hold(rest, 1.5);
-    for (const axis of [0, 1, 5]) { move(axis, -1); move(axis, 1, rest.map((v, k) => (k === axis ? -1 : v))); }
+    // Hesitate at 60% on the first sweep, then go the rest of the way.
+    move(0, -1); move(0, 0.6, [-1, ...rest.slice(1)]); move(0, 1, [0.6, ...rest.slice(1)]);
+    for (const axis of [1, 5]) { move(axis, -1); move(axis, 1, rest.map((v, k) => (k === axis ? -1 : v))); }
     hold(rest, 0.5);
     move(6, -1);
     const lifted = rest.map((v, k) => (k === 6 ? -1 : v));
