@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { PILOTS } from './bots/pilots.ts';
 import { baselineCaptain } from './bots/carrier.ts';
+import type { Recording } from './command/campaign.ts';
 import { fromShip } from './sim/deck.ts';
 import type { Team } from './sim/controller.ts';
 import { battle, carrierOperations } from './sim/scenarios.ts';
@@ -10,6 +11,7 @@ import { Sound } from './view/audio.ts';
 import { BattleView } from './view/battleView.ts';
 import { makeBackground } from './view/environment.ts';
 import { shared } from './view/glsl.ts';
+import { FleetShow } from './view/fleetShow.ts';
 import { Hud } from './view/hud.ts';
 import { HumanPilot } from './view/human.ts';
 import { type Action, Joystick, JoystickSetup, findPad, padName } from './view/joystick.ts';
@@ -60,11 +62,15 @@ let directing = false, directAt = 0;
 let deckView = 0;
 let smoothForward = new THREE.Vector3(0, 0, -1);
 
-let mode = 'skirmish';
+let mode = 'skirmish', show: FleetShow | null = null;
+const recordings = new Map<string, Recording>();
+let battleName = '';
 function begin(chosen: string, seed: number, type: AircraftType): void {
   const bot = { name: 'baseline', create: PILOTS.baseline };
   human = null;
   mode = chosen;
+  show?.close();
+  show = null;
   const sizes = { duel: [1, 0], squadron: [8, 0], strike: [8, 6], watch: [40, 20], fleet: [80, 40], skirmish: [12, 0], wildcats: [1, 0] } as Record<string, [number, number]>;
   const captains = { blue: baselineCaptain(), red: baselineCaptain() };
   let options: WorldOptions, player = 0;
@@ -81,11 +87,12 @@ function begin(chosen: string, seed: number, type: AircraftType): void {
     const pilot = (human = new HumanPilot(mode === 'landing'));
     options.entries[player] = { ...options.entries[player], pilot: 'human', create: () => pilot };
   }
-  world = new World(options);
+  if (mode === 'fleet') show = new FleetShow($('fleet'), recordings.get(battleName) ?? seed);
+  world = show ? show.driver.world : new World(options);
   view.reset(world);
   focus = player;
   viewMode = human ? 'chase' : mode === 'deck' ? 'island' : 'orbit';
-  directing = mode === 'deck';
+  directing = mode === 'deck' || mode === 'fleet';
   playing = true;
   paused = false;
   speed = 1;
@@ -111,9 +118,10 @@ function feed(text: string, team: Team): void {
 const label = (id: number) => { const a = world.aircraft[id]; return a.pilot === 'human' ? 'You' : `${a.team === 'red' ? 'Red' : 'Blue'} ${a.spec.name} ${id + 1}`; };
 
 function tick(): void {
+  show?.before();
   view.beforeTick(world);
   world.step();
-  view.afterTick(world);
+  if (speed <= 8) view.afterTick(world);
   if (speed <= 2) sound.events(world, camera.position);
   for (const e of world.events) {
     if (e.kind === 'destroyed') {
@@ -180,7 +188,7 @@ function placeCamera(dt: number): void {
 }
 
 function updateScore(): void {
-  const alive = (t: Team) => world.aircraft.filter((a) => a.team === t && a.status === 'alive').length;
+  const alive = (t: Team) => world.aircraft.filter((a) => a.team === t && (a.status === 'alive' || a.status === 'hangar')).length;
   $('blue').textContent = `Blue ${alive('blue')}`;
   $('red').textContent = world.aircraft.some((a) => a.team === 'red') ? `${alive('red')} Red` : '';
   const left = Math.max(0, Math.ceil(world.timeLimit - world.time));
@@ -188,7 +196,8 @@ function updateScore(): void {
   const a = world.aircraft[focus], status = $('watching');
   if (world.result && over < 0) over = world.time;
   if (world.result) {
-    const w = world.result.winner, mine = human ? w === 'blue' ? 'You win' : w === 'draw' ? 'A draw' : 'You lose' : w === 'draw' ? 'A draw' : `${w === 'red' ? 'Red' : 'Blue'} wins`;
+    const names = show ? { red: document.querySelector('[data-name=red]')!.textContent, blue: document.querySelector('[data-name=blue]')!.textContent } : { red: 'Red', blue: 'Blue' };
+    const w = world.result.winner, mine = human ? w === 'blue' ? 'You win' : w === 'draw' ? 'A draw' : 'You lose' : w === 'draw' ? 'A draw' : `${names[w]} wins`;
     status.textContent = `${mode === 'deck' || mode === 'launch' || mode === 'landing' ? 'Time is up' : `${mine} (${world.result.reason})`}. Press Enter to go again, or Escape for the menu.`;
   } else if (paused) status.textContent = 'Paused. Press P to carry on.';
   else if (human && a.pilot === 'human' && (a.status === 'alive' || a.status === 'hangar'))
@@ -197,8 +206,24 @@ function updateScore(): void {
 }
 
 /** Follow someone still flying, preferably someone in a fight. */
+/** In a fleet battle, follow the action: dive bombers going down, dogfights, launches, or the strike on its way. */
+function directFleet(): void {
+  const worth = (a: (typeof world.aircraft)[number]): number => {
+    if (a.status === 'falling') return a.id === focus ? 5 : 0;
+    if (a.status !== 'alive') return -1;
+    const mode = (a.controller as { intent?: { mode: string } }).intent?.mode ?? '';
+    if (a.bombs > 0 && a.brakes) return 9;
+    if (a.command.fire && a.rounds > 0) return 7;
+    if (world.ships.some((s) => s.team !== a.team && s.health > 0 && Math.hypot(s.position.x - a.position.x, s.position.z - a.position.z) < 5000)) return 6;
+    return { outbound: 4, attack: 4.5, rolling: 3.5, stopping: 3.6, groove: 2.5, forming: 2, search: 2.2, patrol: 1 }[mode] ?? 0;
+  };
+  const best = world.aircraft.reduce((m, a) => (worth(a) > worth(m) ? a : m), world.aircraft[focus]);
+  if (worth(best) > worth(world.aircraft[focus]) + 0.9) { focus = best.id; pipeline.cut(); }
+}
+
 /** Watch whoever is doing the most interesting thing on or near the flight deck. */
 function direct(): void {
+  if (show) { directFleet(); return; }
   const worth = (a: (typeof world.aircraft)[number]) => {
     const mode = (a.controller as { intent?: { mode: string } }).intent?.mode, s = world.ships[0];
     const away = Math.hypot(a.position.x - s.position.x, a.position.z - s.position.z);
@@ -255,24 +280,28 @@ function pollJoystick(now: number): void {
 function render(dt: number): void {
   const running = playing && !paused;
   if (running) {
+    if (show && !world.result) speed = show.speed();
     carry += dt * speed;
     const started = performance.now();
     while (carry >= TICK) {
       tick();
       carry -= TICK;
-      if (performance.now() - started > 40) carry = 0; // never let a slow machine spiral
+      if (performance.now() - started > (show ? 24 : 40)) carry = 0; // never let a slow machine spiral
     }
-    if (directing && world.time > directAt) { directAt = world.time + 1; direct(); }
-    if (world.time < directAt - 2) directAt = 0;
+    if (directing && world.time > directAt) { directAt = world.time + (show ? Math.max(5, speed * 4) : 1); direct(); }
+    if (world.time < directAt - 400) directAt = 0;
     const a = world.aircraft[focus];
     waited = a.status === 'alive' || a.status === 'hangar' ? 0 : waited + dt;
     if (waited > 4 && !world.result) { waited = 0; pickFocus(0); if (human) viewMode = 'orbit'; }
   }
   shared.uTime.value = world.time + carry;
   if (menu.hidden === false) orbit.yaw += dt * 0.04;
+  const between = running ? carry / TICK : 1;
+  view.interpolate(world, between);
   placeCamera(dt);
-  view.update(world, running ? carry / TICK : 1, running ? dt * speed : 0, view.pose(focus).position);
+  view.update(world, between, running ? dt * speed : 0, view.pose(focus).position);
   pipeline.render(scene, camera);
+  show?.draw(focus);
   hud.draw(world, camera, world.aircraft[focus], human, showHud && !!menu.hidden);
   sound.frame(world, focus, running && !!menu.hidden && speed <= 2);
   updateScore();
@@ -289,6 +318,7 @@ function changeView(): void {
 
 function start(): void {
   const data = new FormData(form);
+  battleName = String(data.get('battle') ?? '');
   begin(String(data.get('mode')), Number(data.get('seed')) || 1, String(data.get('type')) as AircraftType);
   menu.hidden = true;
   $('score').hidden = false;
@@ -303,6 +333,19 @@ function showMenu(): void {
   $('watching').textContent = '';
   begin('skirmish', 3, 'wildcat');
 }
+
+form.addEventListener('change', () => $('pick-battle').classList.toggle('on', new FormData(form).get('mode') === 'fleet'));
+/** Recorded battles published with the game. */
+async function loadBattles(): Promise<void> {
+  const list = (await (await fetch('/battles/index.json')).json()) as { file: string; title: string }[];
+  const select = form.elements.namedItem('battle') as HTMLSelectElement;
+  for (const { file, title } of list) {
+    recordings.set(file, (await (await fetch(`/battles/${file}`)).json()) as Recording);
+    select.add(new Option(title, file));
+  }
+  if (list.length) select.value = list[0].file;
+}
+const battlesReady = loadBattles().catch((error) => console.error('No recorded battles:', error));
 
 form.addEventListener('submit', (e) => { e.preventDefault(); start(); });
 canvas.addEventListener('mousedown', (e) => {
@@ -338,7 +381,11 @@ addEventListener('keydown', (e) => {
   else if (e.code === 'KeyM') sound.toggle();
   else if (e.code === 'BracketRight' && !flying) { directing = false; pickFocus(1); }
   else if (e.code === 'BracketLeft' && !flying) { directing = false; pickFocus(-1); }
-  else if (/^Digit[1-4]$/.test(e.code) && !flying) speed = [1, 2, 4, 8][Number(e.code[5]) - 1];
+  else if (/^Digit[0-5]$/.test(e.code) && !flying) {
+    const n = Number(e.code[5]);
+    if (show) { show.auto = n === 0; if (n) show.pace = [1, 3, 8, 20, 60][n - 1]; }
+    else if (n) speed = [1, 2, 4, 8, 16][n - 1];
+  } else if (e.code === 'KeyN') show?.toggleChart();
   else if (e.code === 'Enter' && world.result) start();
   else if (e.code === 'Escape') showMenu();
 });
@@ -351,6 +398,8 @@ addEventListener('resize', () => {
 
 // A link can open straight into a battle: ?mode=watch&seed=7
 if (params.get('mode')) {
+  battleName = params.get('battle') ?? '';
+  if (battleName) await battlesReady;
   begin(params.get('mode')!, Number(params.get('seed')) || 1, (params.get('type') as AircraftType) || 'wildcat');
   menu.hidden = true;
   $('score').hidden = false;

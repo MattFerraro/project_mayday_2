@@ -7,10 +7,10 @@ import type { ShipEntry } from '../sim/ships.ts';
 import type { AircraftType } from '../sim/specs.ts';
 import { type Entry, World } from '../sim/world.ts';
 import { type Admiral, type Decision, checkDecision } from './orders.ts';
-import { Staff } from './staff.ts';
+import { RULES, Staff } from './staff.ts';
 
-export interface Setup { seed: number; carriers: number; /** Per carrier. */ fighters: number; bombers: number; minutes: number }
-export const DEFAULT_SETUP: Omit<Setup, 'seed'> = { carriers: 2, fighters: 14, bombers: 22, minutes: 100 };
+export interface Setup { seed: number; carriers: number; /** Per carrier. */ fighters: number; bombers: number; minutes: number; /** See RULES in staff.ts; missing means 1. */ rules?: number }
+export const DEFAULT_SETUP: Omit<Setup, 'seed'> = { carriers: 2, fighters: 14, bombers: 22, minutes: 100, rules: RULES };
 export interface Briefing { /** Roughly where intelligence puts the enemy, compass degrees. */ bearing: number; fleet: string }
 /** One admiral's decision, as taken. With the setup, a list of these reproduces the battle exactly. */
 export interface LoggedDecision { time: number; team: Team; decision: Decision; replies: string[]; problems: string[] }
@@ -20,7 +20,7 @@ export interface Recording { version: 1; setup: Setup; admirals: Record<Team, st
 export function campaignWorld(setup: Setup): { world: World; staff: Record<Team, Staff>; briefing: Record<Team, Briefing> } {
   const random = makeRng(setup.seed * 31 + 5), DEG = Math.PI / 180;
   const separation = 68000 + random() * 34000, axis = random() * 360, wind = random() * 360 * DEG, strength = 4 + random() * 5;
-  const staff = { red: new Staff(), blue: new Staff() }, ships: ShipEntry[] = [], entries: Entry[] = [], briefing = {} as Record<Team, Briefing>;
+  const staff = { red: new Staff(setup.rules ?? 1), blue: new Staff(setup.rules ?? 1) }, ships: ShipEntry[] = [], entries: Entry[] = [], briefing = {} as Record<Team, Briefing>;
   for (const team of ['blue', 'red'] as const) {
     const side = team === 'blue' ? 0 : 180, toEnemy = axis + side + 180;
     const cx = sin((axis + side) * DEG) * separation / 2, cz = -cos((axis + side) * DEG) * separation / 2;
@@ -75,6 +75,23 @@ export class Campaign {
     return this.world.ships.some((x) => x.team === team && x.type === 'carrier' && x.health > 0) && t - this.lastAsked[team] >= (t < 5 ? 0 : this.patience) && (s.urgent.length > 0 || t >= s.wakeAt);
   }
 
+  /** For admirals who answer at once, such as scripted ones: ask whoever is due. Call before every world step. */
+  before(): LoggedDecision[] {
+    if (this.world.tick % 120 !== 1) return [];
+    return (['blue', 'red'] as const).filter((t) => this.due(t)).map((team) => {
+      const answer = this.admirals[team].decide(this.staff[team].report());
+      if (answer instanceof Promise) throw new Error(`${this.admirals[team].name} needs time to think: use step()`);
+      return this.accept(team, answer);
+    });
+  }
+  private accept(team: Team, answer: Decision): LoggedDecision {
+    const { decision, problems } = checkDecision(answer);
+    this.lastAsked[team] = this.world.time;
+    const logged = { time: this.world.time, team, decision, replies: this.staff[team].carryOut(decision), problems };
+    this.recording.decisions.push(logged);
+    return logged;
+  }
+
   /** Advance one tick, asking admirals first if they are due. Both decide from the same moment, at the same time. */
   async step(onDecision?: (d: LoggedDecision) => void): Promise<void> {
     const w = this.world;
@@ -82,13 +99,7 @@ export class Campaign {
       const teams = (['blue', 'red'] as const).filter((t) => this.due(t));
       if (teams.length) {
         const answers = await Promise.all(teams.map((t) => this.admirals[t].decide(this.staff[t].report())));
-        teams.forEach((team, i) => {
-          const { decision, problems } = checkDecision(answers[i]);
-          this.lastAsked[team] = w.time;
-          const logged = { time: w.time, team, decision, replies: this.staff[team].carryOut(decision), problems };
-          this.recording.decisions.push(logged);
-          onDecision?.(logged);
-        });
+        teams.forEach((team, i) => { const d = this.accept(team, answers[i]); onDecision?.(d); });
       }
     }
     w.step();

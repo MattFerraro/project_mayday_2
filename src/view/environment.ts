@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SKY, shared } from './glsl.ts';
 
-export const MAX_WAKES = 16;
+export const MAX_WAKES = 32;
 export const wakes = { uShips: { value: Array.from({ length: MAX_WAKES }, () => new THREE.Vector4()) }, uShipSize: { value: Array.from({ length: MAX_WAKES }, () => new THREE.Vector4()) }, uShipCount: { value: 0 } };
 
 /** Sky and sea in a single mesh around the camera. The sea is an exact plane, so there is no geometry to fight over depth. */

@@ -8,7 +8,8 @@
     "build": "tsc && vite build",
     "typecheck": "tsc",
     "test": "vitest run",
-    "match": "node cli/match.ts"
+    "match": "node cli/match.ts",
+    "campaign": "node cli/campaign.ts"
   },
   "dependencies": {
     "three": "^0.188.0"

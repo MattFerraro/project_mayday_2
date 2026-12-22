@@ -37,6 +37,16 @@ turns the ship into the wind. Both can be replaced, and good ones should win bat
 
 Pilots command `gear`, `flaps`, `hook`, `brakes`, `stow` (on a lift, go below) and `raise` (come back up).
 
+## Admirals
+
+`npm run campaign -- --seed 21 --blue opus --red sonnet --save replays/21.json` plays a fleet battle: two fleets 68 to
+102 km apart, each knowing only roughly where the other is. Admirals (`scripted`, or a Claude model through the
+signed-in `claude` command) get written reports and give orders; `src/command/staff.ts` carries them out by radio,
+and `src/bots/naval.ts` flies the missions. The clock stops while an admiral thinks. `--calls` caps model calls.
+
+The seed sets distance, bearing, wind, courses and layout. A recording is the seed plus every decision, and replays
+exactly. Put recordings in `public/battles` (and its `index.json`) to watch them under "Admirals" in the menu.
+
 ## Writing a pilot
 
     export const myPilot: ControllerFactory = ({ id, team, type, random }) => ({
@@ -52,4 +62,4 @@ given rather than `Math.random`, or the match will not replay.
 ## Not built yet
 
 A sandbox for model-written controllers, tournaments, live LLM pilots, radio and generals, saved recordings of
-human-flown matches, torpedoes, fleet battles that start with aircraft on deck. Clouds are scenery only: pilots can see through them.
+human-flown matches, torpedoes, humans as admirals. Clouds are scenery only: pilots can see through them.

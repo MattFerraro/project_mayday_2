@@ -332,15 +332,23 @@ export class BattleView {
     return Math.max(0, Math.min(full, Math.asin(Math.max(-1, Math.min(1, height / reach))) + Math.asin(back.y)));
   }
 
+  /** Work out where everyone is between two ticks. Call before placing the camera. */
+  interpolate(world: World, blendFactor: number): void {
+    const q = new THREE.Quaternion();
+    for (const a of world.aircraft) {
+      const t = this.tracks[a.id];
+      const p = add(scale(t.previous, 1 - blendFactor), scale(a.position, blendFactor));
+      t.pose.position.set(p.x, p.y, p.z);
+      t.pose.rotation.set(t.previousRotation.x, t.previousRotation.y, t.previousRotation.z, t.previousRotation.w).slerp(q.set(a.rotation.x, a.rotation.y, a.rotation.z, a.rotation.w), blendFactor);
+    }
+  }
+
   /** Update everything drawn. `blendFactor` is how far we are between the previous tick and the current one. */
   update(world: World, blendFactor: number, dt: number, focus: THREE.Vector3): void {
     const one = new THREE.Vector3(1, 1, 1), q = new THREE.Quaternion();
     for (const f of [...Object.values(this.fleets), ...Object.values(this.ships)]) f.begin();
     for (const a of world.aircraft) {
       const t = this.tracks[a.id];
-      const p = add(scale(t.previous, 1 - blendFactor), scale(a.position, blendFactor));
-      t.pose.position.set(p.x, p.y, p.z);
-      t.pose.rotation.set(t.previousRotation.x, t.previousRotation.y, t.previousRotation.z, t.previousRotation.w).slerp(q.set(a.rotation.x, a.rotation.y, a.rotation.z, a.rotation.w), blendFactor);
       if (a.status === 'gone' || a.status === 'hangar' || a.id === this.hiddenAircraft) continue;
       const turning = a.status === 'alive' && a.health.engine > 0;
       t.spin += dt * (turning ? 7 + a.surfaces.throttle * 18 : a.parked || a.deck >= 0 ? 0 : 2.5);

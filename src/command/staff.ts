@@ -25,7 +25,16 @@ const isFighter = (a: { type: string }) => a.type !== 'dauntless';
 const apart = (a: Spot, b: Spot) => hypot(a.x - b.x, a.z - b.z);
 const km = (m: number) => Math.round(m / 100) / 10;
 
+/**
+ * Recordings replay by running the battle again, so a change in how staff behave would change old battles. Such changes
+ * go behind a new rules number, which each recording carries.
+ * 2: a strike counts as coming home only once it is well clear of the target, not when it first sights it.
+ */
+export const RULES = 2;
+
 export class Staff implements Headquarters {
+  private readonly rules: number;
+  constructor(rules = RULES) { this.rules = rules; }
   readonly operations: Operation[] = [];
   readonly tracks: Track[] = [];
   raids: Raid[] = [];
@@ -214,7 +223,7 @@ export class Staff implements Headquarters {
     }
     const inFlight = flying.length;
     if (op.state === 'attacking' && view.time % 30 < 1) {
-      const enemy = op.target!, still = flying.some((id) => apart(this.known.get(id)!.position, enemy) < 22000);
+      const enemy = op.target!, still = flying.some((id) => apart(this.known.get(id)!.position, enemy) < (this.rules >= 2 ? 34000 : 22000));
       if (!still) { op.state = 'returning'; this.tell(`Operation ${op.id} is coming home with ${inFlight} aircraft`, true); }
     }
     if (op.airborne.size && !op.waiting.length && !inFlight && op.state !== 'launching') {
