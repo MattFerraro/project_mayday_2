@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { PILOTS } from '../src/bots/pilots.ts';
 import type { ControllerFactory } from '../src/sim/controller.ts';
-import { v3 } from '../src/sim/math.ts';
+import { steer } from '../src/bots/autopilot.ts';
+import { normalize, v3 } from '../src/sim/math.ts';
 import { battle } from '../src/sim/scenarios.ts';
 import { type SimEvent, World } from '../src/sim/world.ts';
 
@@ -51,13 +52,18 @@ describe('battles', () => {
 
 describe('ships', () => {
   it('shoot down careless intruders and leave friends alone', () => {
-    const circle: ControllerFactory = () => PILOTS.drone({ id: 0, team: 'red', type: 'wildcat', random: () => 0.5 });
+    // Fly back and forth low over the ship.
+    const circle: ControllerFactory = () => ({ update: ({ self, ships }) => {
+      const s = ships[0].position, dx = s.x - self.position.x, dz = s.z - self.position.z, far = Math.hypot(dx, dz) > 900;
+      const d = far ? { x: dx, z: dz } : self.velocity, n = Math.hypot(d.x, d.z) || 1;
+      return { ...steer(self, normalize({ x: d.x / n, y: Math.max(-0.2, Math.min(0.2, (800 - self.altitude) / 800)), z: d.z / n }), { maxG: 3 }), throttle: 0.7 };
+    } });
     const run = (team: 'red' | 'blue') => {
       const w = new World({
-        seed: 2, timeLimit: 120, ships: [{ team: 'blue', type: 'carrier', position: v3(), heading: 0 }],
+        seed: 2, timeLimit: 400, ships: [{ team: 'blue', type: 'carrier', position: v3(), heading: 0 }],
         entries: Array.from({ length: 4 }, (_, i) => ({ team, type: 'wildcat' as const, pilot: 'x', create: circle, position: v3(i * 200 - 300, 1000, 1500), heading: 0, speed: 100 })),
       });
-      const events = play(w, 90);
+      const events = play(w, 300);
       return { lost: w.aircraft.filter((a) => a.status !== 'alive').length, hits: events.filter((e) => e.kind === 'hit').length };
     };
     expect(run('red').lost).toBeGreaterThan(0);

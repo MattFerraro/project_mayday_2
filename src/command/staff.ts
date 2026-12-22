@@ -281,7 +281,7 @@ export class Staff implements Headquarters {
       case 'search': {
         const crew = pick(o.type === 'fighter', Math.min(o.aircraft, 16));
         if (!crew.length) return 'No aircraft free to search';
-        const spec = SPECS[this.known.get(crew[0])!.type], reach = ((spec.endurance - 720) * CRUISE) / 2.15;
+        const spec = SPECS[this.known.get(crew[0])!.type], reach = ((spec.endurance - 900) * CRUISE) / 2.15;
         const distance = Math.min(Math.max(10, o.distance_km) * 1000, reach), arc = Math.max(0, Math.min(360, o.arc));
         const op = this.open('search', crew);
         assign(op, (_, i) => {
@@ -310,7 +310,7 @@ export class Staff implements Headquarters {
         const at = ahead(flag, heading(flag, to.spot), 4500), round = (p: Spot) => ({ x: Math.round(p.x), z: Math.round(p.z) });
         assign(op, (id) => ({ task: 'strike', op: op.id, crew, at: round(at), alt: 2900, target: round(to.spot), aim: op.aim, role: bombers.includes(id) ? 'bomb' : 'escort' }));
         const distance = apart(flag, to.spot), minutes = Math.round(distance / CRUISE / 60);
-        const range = distance * 2 > (SPECS.wildcat.endurance - 420 - op.wait) * CRUISE * 0.95 ? ' Warning: that is at or beyond the fighters\' fuel range.' : '';
+        const range = distance * 2 > (SPECS.wildcat.endurance - 660 - op.wait) * CRUISE * 0.95 ? ' Warning: that is at or beyond the fighters\' fuel range.' : '';
         return `Operation ${op.id}: ${bombers.length} bombers and ${fighters.length} fighters will strike ${km(distance)} km away, about ${minutes} minutes' flight once formed.${range}`;
       }
       case 'redirect': {

@@ -90,7 +90,7 @@ class NavalAviator extends CarrierPilot {
     if (!this.task || this.stage === 'done') return true;
     const home = this.chooseHome(obs);
     const distance = home ? hypot(home.position.x - self.position.x, home.position.z - self.position.z) : 0;
-    if (self.endurance < (distance / CRUISE) * 1.15 + 420) return true;
+    if (self.endurance < (distance / (CRUISE - hypot(obs.wind.x, obs.wind.z))) * 1.2 + 600) return true;
     const h = self.health;
     if (Math.min(h.engine, h.controls, h.leftWing, h.rightWing, h.tail) < 0.4) return true;
     if (this.type === 'dauntless') return this.task.task === 'strike' && self.bombs === 0;
@@ -198,8 +198,9 @@ class NavalAviator extends CarrierPilot {
       if (ship) return this.strafe(obs, ship);
       return this.flyTo(obs, task.target, task.alt);
     }
-    // Under attack on the way: fighters turn on the interceptors, bombers press on together.
-    if (task.role === 'escort' && enemies.length && enemies[0].range < 4500) return this.fighter.update(obs);
+    // On the way, escorts take on fighters that come close and leave everyone else alone. Chasing the enemy's own
+    // strike would mean leaving these bombers naked.
+    if (task.role === 'escort' && enemies.some((c) => c.type !== 'dauntless' && c.range < 2800)) return this.fighter.update({ ...obs, contacts: obs.contacts.filter((c) => c.team === self.team || c.type !== 'dauntless') });
 
     if (this.stage === 'outbound') {
       if (this.near(self, task.target, 3000)) { this.stage = 'searching'; this.searchSince = obs.time; }

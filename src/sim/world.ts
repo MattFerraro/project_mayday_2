@@ -6,7 +6,7 @@ import {
 import type { Controller, ControllerFactory, ShipContact, Team } from './controller.ts';
 import { type FlightState, levelFlight, stepFlight } from './flight.ts';
 import {
-  type Quat, type Vec3, add, addScaled, attitude, distance, length, makeRng, normalize, multiply, rotate, square, sub, unrotate, v3,
+  type Quat, type Vec3, add, addScaled, attitude, distance, dot, length, makeRng, normalize, multiply, rotate, square, sub, unrotate, v3,
 } from './math.ts';
 import {
   HEAVY_GUN, LIGHT_GUN, type Mount, REPAIR_TIME, SHIP_ID, type Ship, type ShipEntry, createShip, fireGuns, insideShip, moveShip, shipDistance,
@@ -23,6 +23,8 @@ const ROUND_LIFE = 2.4;
 export const VISUAL_RANGE = 12000;
 /** How far away a ship can be seen: a fleet's wakes show up much further from height. */
 export const shipSight = (altitude: number) => 8000 + 14000 * Math.min(1, altitude / 2000);
+/** Sideways speed error of a released bomb, metres per second (one standard deviation). */
+const BOMB_SCATTER = 8.5;
 export const RADAR = { range: 30000, floor: 150 };
 const CELL = 64;
 
@@ -130,6 +132,8 @@ export class World {
   readonly bombs: Bomb[] = [];
   private shells: Shell[] = [];
   private nextBomb = 0;
+  private readonly coarse = new Map<string, Aircraft[]>();
+  private coarseTick = -1;
   private sightings: Omit<Contact, 'range'>[] = [];
   private sightingsTick = -1;
   private readonly ranges: number[] = [];
@@ -471,6 +475,7 @@ export class World {
     }
     if (a.status === 'alive') {
       this.shoot(a);
+      if (a.spec.turrets && a.deck < 0) this.defend(a);
       if (c.drop && a.bombs > 0) this.dropBomb(a);
     }
 
@@ -529,7 +534,9 @@ export class World {
     a.bombs--;
     a.load -= a.spec.bombs!.mass;
     const origin = add(a.position, rotate(a.rotation, v3(0, -1.2, 0)));
-    const bomb = { id: this.nextBomb++, owner: a.id, team: a.team, origin, velocity: { ...a.velocity }, born: this.time, position: origin };
+    // Bombs never leave the rack quite cleanly; from 700 m up this scatters them by some 40 m.
+    const wobble = () => (this.random() + this.random() + this.random() - 1.5) * BOMB_SCATTER * 2;
+    const bomb = { id: this.nextBomb++, owner: a.id, team: a.team, origin, velocity: add(a.velocity, v3(wobble(), 0, wobble())), born: this.time, position: origin };
     this.bombs.push(bomb);
     this.events.push({ kind: 'drop', time: this.time, bomb: bomb.id, owner: a.id, origin, velocity: bomb.velocity });
   }
@@ -615,13 +622,49 @@ export class World {
         const near = 1 - distance(a.position, f.position) / HEAVY_GUN.burstRadius;
         if (near <= 0) continue;
         // Splinters: a few hits on random parts, more the closer the burst.
-        for (let i = Math.ceil(near * 9 * this.random()); i > 0 && a.status === 'alive'; i--) {
+        for (let i = Math.ceil(near * 6 * this.random()); i > 0 && a.status === 'alive'; i--) {
           const part = COMPONENTS[Math.floor(this.random() * COMPONENTS.length)];
           this.damage(a, part, { owner: f.owner, team: f.team, damage: 1.3 }, { ...a.position });
         }
       }
     }
     this.shells = pending;
+  }
+
+  /** Rear gunners and turrets pick the nearest enemy in their arc, lead it imperfectly, and fire. */
+  private defend(a: Aircraft): void {
+    a.spec.turrets?.forEach((gun, i) => {
+      if ((this.tick + a.id * 7 + i) % Math.round(1 / TICK / gun.roundsPerSecond) !== 0) return;
+      const mount = add(a.position, rotate(a.rotation, gun.position)), facing = rotate(a.rotation, gun.facing);
+      let target: Aircraft | null = null, best = gun.range;
+      for (const list of this.near(a.position)) for (const b of list) {
+        if (b.team === a.team || b.status !== 'alive') continue;
+        const d = sub(b.position, mount), r = length(d);
+        if (r < best && dot(d, facing) > gun.arc * r) { best = r; target = b; }
+      }
+      if (!target) return;
+      const flight = best / gun.muzzleSpeed, aim = addScaled(target.position, sub(target.velocity, a.velocity), flight);
+      aim.y += 4.905 * flight * flight;
+      const shake = () => (this.random() + this.random() - 1) * 0.017, dir = normalize(sub(aim, mount));
+      const velocity = addScaled(a.velocity, normalize(v3(dir.x + shake(), dir.y + shake(), dir.z + shake())), gun.muzzleSpeed);
+      this.rounds.push({ owner: a.id, team: a.team, damage: gun.damage, born: this.time, origin: mount, velocity, position: { ...mount } });
+      this.events.push({ kind: 'shot', time: this.time, team: a.team, owner: a.id, origin: mount, velocity });
+    });
+  }
+  /** Aircraft in a coarse grid, for quick "who is around here" questions. */
+  private near(p: Vec3): Aircraft[][] {
+    if (this.coarseTick !== this.tick) {
+      this.coarseTick = this.tick;
+      this.coarse.clear();
+      for (const b of this.aircraft) {
+        if (b.status !== 'alive') continue;
+        const k = `${Math.floor(b.position.x / 500)},${Math.floor(b.position.z / 500)}`, list = this.coarse.get(k);
+        if (list) list.push(b); else this.coarse.set(k, [b]);
+      }
+    }
+    const x = Math.floor(p.x / 500), z = Math.floor(p.z / 500), found: Aircraft[][] = [];
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) { const list = this.coarse.get(`${x + i},${z + j}`); if (list) found.push(list); }
+    return found;
   }
 
   private shoot(a: Aircraft): void {
@@ -778,7 +821,9 @@ export class World {
     const hadCarrier = (t: Team) => this.ships.some((s) => s.team === t && s.type === 'carrier');
     const lost = (t: Team) => hadCarrier(t) && afloat[t] === 0;
     if (this.bombs.length > 0) return; // let bombs in the air land first
-    if (lost('red') || lost('blue')) finish(lost('red') && lost('blue') ? 'draw' : lost('red') ? 'blue' : 'red', 'carriers sunk');
+    // In a campaign, a strike already in the air still gets its chance after its own carriers have gone.
+    const armed = (t: Team) => this.headquarters[t] !== undefined && this.aircraft.some((a) => a.team === t && a.status === 'alive' && a.deck < 0 && a.bombs > 0);
+    if ((lost('red') && !armed('red')) || (lost('blue') && !armed('blue'))) finish(lost('red') && lost('blue') ? lead(points) ?? 'draw' : lost('red') ? 'blue' : 'red', lost('red') && lost('blue') ? 'all carriers sunk, decided on points' : 'carriers sunk');
     else if (alive.red + alive.blue === 0 || this.time >= this.timeLimit) finish(lead(points) ?? 'draw', 'points');
   }
 }

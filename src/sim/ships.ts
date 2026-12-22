@@ -28,7 +28,7 @@ const alongSides = (count: number, halfBeam: number, height: number, from: numbe
 
 export const SHIPS = {
   carrier: {
-    name: 'Carrier', length: 247, beam: 33, deck: 17, speed: 14, toughness: 4,
+    name: 'Carrier', length: 247, beam: 33, deck: 17, speed: 14, toughness: 5.5,
     lightGuns: alongSides(16, 15.5, 15, -95, 95), heavyGuns: alongSides(8, 15, 14, -108, 108),
     turnRate: 0.028, sway: { pitch: 0.005, roll: 0.008 },
     flightDeck: {
@@ -125,7 +125,7 @@ export function insideShip(s: Ship, p: Vec3, margin = 0): boolean {
 export const HOLE_RADIUS = 3.5;
 /** Time for a damage control party to plank over a crater. */
 export const REPAIR_TIME = 300;
-export const LIGHT_GUN = { range: 1700, roundsPerSecond: 5, muzzleSpeed: 850, damage: 1.1, aimError: 0.011 };
+export const LIGHT_GUN = { range: 1700, roundsPerSecond: 5, muzzleSpeed: 850, damage: 0.8, aimError: 0.016 };
 export const HEAVY_GUN = { minRange: 700, range: 6000, reload: 3.6, shellSpeed: 640, burstRadius: 24 };
 
 interface Target { position: Vec3; velocity: Vec3 }
@@ -158,7 +158,7 @@ export function fireGuns(s: Ship, targets: Target[], time: number, random: () =>
       let delay = bestRange / HEAVY_GUN.shellSpeed;
       const predicted = addScaled(best.position, best.velocity, delay);
       delay = distance(predicted, origin) / HEAVY_GUN.shellSpeed;
-      const spread = 12 + bestRange * 0.022;
+      const spread = 17 + bestRange * 0.026;
       act.flak(origin, add(addScaled(best.position, best.velocity, delay), v3(noise() * spread, noise() * spread, noise() * spread)), delay);
     } else {
       if (time >= m.reaimAt) {
