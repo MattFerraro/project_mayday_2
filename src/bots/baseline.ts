@@ -15,7 +15,7 @@ export function leadPoint(self: SelfState, target: Contact, acceleration: Vec3):
     const { muzzleSpeed, convergence } = self.spec.guns;
     aim.y += 4.905 * (t * t - (distance(target.position, self.position) / convergence) * square(roundFlightTime(muzzleSpeed + 110, convergence)));
     // Rounds also carry any sideways motion of the shooter.
-    aim = addScaled(aim, sub(self.velocity, scale(self.forward, self.speed)), -t);
+    aim = addScaled(aim, sub(self.velocity, scale(self.forward, dot(self.velocity, self.forward))), -t);
   }
   return aim;
 }

@@ -22,6 +22,10 @@ export interface FlightState {
   /** Carried stores, kg. */
   load: number;
   brakes: boolean;
+  /** Landing gear, flaps and arrestor hook: 0 up .. 1 down. */
+  gear: number;
+  flaps: number;
+  hook: number;
 }
 /** Remaining effectiveness of each part, 0..1. */
 export interface Effectiveness { engine: number; leftWing: number; rightWing: number; tail: number; controls: number }
@@ -32,14 +36,17 @@ const DIHEDRAL = 0.07;
 const WING_AC = -0.22; // wing lift acts slightly ahead of the CG; the tail provides the stability
 const ELEVATOR_POWER = 0.22;
 const RUDDER_POWER = 0.2;
+/** Full flap: extra wing incidence (radians) and extra maximum lift coefficient. */
+export const FLAP_INCIDENCE = 0.11;
+export const FLAP_LIFT = 0.5;
 const TAIL_SLOPE = 3.6;
 const FIN_SLOPE = 2.8;
 
 export const aspectRatio = (s: AircraftSpec) => (s.wingSpan * s.wingSpan) / s.wingArea;
 export const wingSlope = (s: AircraftSpec) => (2 * Math.PI) / (1 + 2 / aspectRatio(s));
 export const stallAlpha = (s: AircraftSpec) => s.clMax / wingSlope(s) - WING_INCIDENCE;
-export const stallSpeed = (s: AircraftSpec, density = 1.225) =>
-  Math.sqrt((2 * s.mass * GRAVITY) / (density * s.wingArea * s.clMax));
+export const stallSpeed = (s: AircraftSpec, density = 1.225, flaps = 0, load = 0) =>
+  Math.sqrt((2 * (s.mass + load) * GRAVITY) / (density * s.wingArea * (s.clMax + FLAP_LIFT * flaps)));
 /** Steady-state stick needed per radian of angle of attack; used by the autopilot. */
 export const stickPerAlpha = (s: AircraftSpec) => {
   const tail = s.tailArea * TAIL_SLOPE * s.tailArm;
@@ -54,11 +61,15 @@ function liftCoefficient(alpha: number, slope: number, clMax: number): number {
   return clamp(slope * alpha, -clMax, clMax) * (1 - separated) + 0.95 * sin(2 * alpha) * separated;
 }
 
+/** Influences from outside the airframe. */
+export interface Surroundings { wind: Vec3; /** World frame. */ force: Vec3; /** Body frame. */ torque: Vec3 }
+const CALM: Surroundings = { wind: v3(), force: v3(), torque: v3() };
+
 /**
  * Advance one aircraft by dt. Lift and drag are computed separately for four wing panels, the tailplane and
  * the fin, each using its own local airflow, so roll damping, spins and asymmetric damage fall out naturally.
  */
-export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, eff: Effectiveness, dt: number): void {
+export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, eff: Effectiveness, dt: number, around: Surroundings = CALM): void {
   const { rotation: q, velocity: vel, omega: w, surfaces: sf } = s;
 
   // Rotation matrix columns: right, up, back.
@@ -68,9 +79,11 @@ export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, ef
   const ux = 2 * (xy - wz), uy = 1 - 2 * (xx + zz), uz = 2 * (yz + wx);
   const bx = 2 * (xz + wy), by = 2 * (yz - wx), bz = 1 - 2 * (xx + yy);
 
-  const vx = vel.x * rx + vel.y * ry + vel.z * rz;
-  const vy = vel.x * ux + vel.y * uy + vel.z * uz;
-  const vz = vel.x * bx + vel.y * by + vel.z * bz;
+  // Motion through the air, in the body frame.
+  const ax0 = vel.x - around.wind.x, ay0 = vel.y - around.wind.y, az0 = vel.z - around.wind.z;
+  const vx = ax0 * rx + ay0 * ry + az0 * rz;
+  const vy = ax0 * ux + ay0 * uy + az0 * uz;
+  const vz = ax0 * bx + ay0 * by + az0 * bz;
   const speed = Math.sqrt(vx * vx + vy * vy + vz * vz);
   const rho = airDensity(s.position.y);
   const dynamic = 0.5 * rho * speed * speed;
@@ -85,7 +98,14 @@ export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, ef
   sf.throttle += (clamp(cmd.throttle, 0, 1) - sf.throttle) * (1 - exp(-dt / 0.5));
 
   const mass = spec.mass + s.load;
-  let fx = 0, fy = 0, fz = 0, mx = 0, my = 0, mz = 0;
+  let fx = 0, fy = 0, fz = 0, mx = around.torque.x, my = around.torque.y, mz = around.torque.z;
+
+  const altitudePower = Math.min(1, rho / airDensity(spec.criticalAltitude));
+  const thrust = Math.min(spec.staticThrust, (0.8 * spec.power) / Math.max(speed, 1)) * altitudePower * sf.throttle * eff.engine;
+  // Propeller wash over the tail gives rudder and elevator some bite on the take-off run. It is faded out by flying
+  // speed, where it is small compared with the airflow.
+  const wash0 = Math.sqrt(speed * speed + (2 * thrust) / (rho * Math.PI * spec.propeller.radius * spec.propeller.radius)) - speed;
+  const slipstream = 0.55 * wash0 * (1 - smoothstep(25, 50, speed));
 
   const slope = wingSlope(spec);
   const induced = 1 / (Math.PI * aspectRatio(spec) * 0.82);
@@ -94,13 +114,13 @@ export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, ef
   /** One lifting surface at (px,py,pz) whose lift acts along (nx,ny,0). */
   const surface = (
     px: number, py: number, pz: number, nx: number, ny: number,
-    area: number, incidence: number, clSlope: number, clMax: number,
+    area: number, incidence: number, clSlope: number, clMax: number, blown = 0,
   ) => {
     const lx = vx + w.y * pz - w.z * py;
     const ly = vy + w.z * px - w.x * pz;
     const lz = vz + w.x * py - w.y * px;
     const down = -(lx * nx + ly * ny);
-    const fwd = -lz;
+    const fwd = -lz + blown;
     const pressure = 0.5 * rho * (down * down + fwd * fwd) * area;
     if (pressure < 1e-6) return;
     const flow = atan2(down, fwd);
@@ -124,11 +144,14 @@ export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, ef
   const cosD = cos(DIHEDRAL), sinD = sin(DIHEDRAL);
   const ail = sf.roll * spec.aileronPower;
   const left = panel * (0.7 + 0.3 * eff.leftWing), right = panel * (0.7 + 0.3 * eff.rightWing);
-  surface(-inner, 0, WING_AC, sinD, cosD, left, WING_INCIDENCE, slope, spec.clMax);
-  surface(inner, 0, WING_AC, -sinD, cosD, right, WING_INCIDENCE, slope, spec.clMax);
+  // Flaps blow back up if left down at speed.
+  const flap = s.flaps * (1 - smoothstep(4500, 8000, dynamic));
+  const set = WING_INCIDENCE + FLAP_INCIDENCE * flap, most = spec.clMax + FLAP_LIFT * flap;
+  surface(-inner, 0, WING_AC, sinD, cosD, left, set, slope, most);
+  surface(inner, 0, WING_AC, -sinD, cosD, right, set, slope, most);
   // Washout: the tips fly at slightly lower incidence so they stall last.
-  surface(-outer, 0, WING_AC, sinD, cosD, left, WING_INCIDENCE - 0.012 + ail, slope, spec.clMax);
-  surface(outer, 0, WING_AC, -sinD, cosD, right, WING_INCIDENCE - 0.012 - ail, slope, spec.clMax);
+  surface(-outer, 0, WING_AC, sinD, cosD, left, set - 0.012 + ail, slope, most);
+  surface(outer, 0, WING_AC, -sinD, cosD, right, set - 0.012 - ail, slope, most);
 
   const tail = 0.3 + 0.7 * eff.tail;
   const wash = DOWNWASH * clamp(alpha + WING_INCIDENCE, -0.35, 0.35);
@@ -136,26 +159,25 @@ export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, ef
   const trim =
     (-WING_AC * spec.wingArea * slope * (TRIM_ALPHA + WING_INCIDENCE)) / (spec.tailArea * TAIL_SLOPE * spec.tailArm) -
     TRIM_ALPHA + DOWNWASH * (TRIM_ALPHA + WING_INCIDENCE);
-  surface(0, 0, spec.tailArm, 0, 1, spec.tailArea * tail, trim - wash - sf.pitch * ELEVATOR_POWER, TAIL_SLOPE, 1.1);
-  surface(0, 0.6, spec.tailArm, 1, 0, spec.finArea * tail, -sf.yaw * RUDDER_POWER, FIN_SLOPE, 1.0);
+  surface(0, 0, spec.tailArm, 0, 1, spec.tailArea * tail, trim - wash - sf.pitch * ELEVATOR_POWER, TAIL_SLOPE, 1.1, slipstream);
+  surface(0, 0.6, spec.tailArm, 1, 0, spec.finArea * tail, -sf.yaw * RUDDER_POWER, FIN_SLOPE, 1.0, slipstream);
 
   // Airframe drag along the airflow, plus side force from the fuselage.
   const damageDrag = 1 + 0.5 * (3 - eff.leftWing - eff.rightWing - eff.tail);
-  const parasite = 0.5 * rho * speed * spec.wingArea * (spec.cd0 * damageDrag + s.load * 1e-5 + (s.brakes ? 0.075 : 0));
+  const parasite = 0.5 * rho * speed * spec.wingArea * (spec.cd0 * damageDrag + s.load * 1e-5 + (s.brakes ? 0.075 : 0) + 0.02 * s.gear + 0.05 * flap);
   fx -= vx * parasite + 0.5 * rho * speed * vx * spec.wingArea * 0.25;
   fy -= vy * parasite;
   fz -= vz * parasite;
 
-  const altitudePower = Math.min(1, rho / airDensity(spec.criticalAltitude));
-  const thrust = Math.min(spec.staticThrust, (0.8 * spec.power) / Math.max(speed, 1));
-  fz -= thrust * altitudePower * sf.throttle * eff.engine;
+  fz -= thrust;
 
   s.alpha = alpha;
   s.g = fy / (mass * GRAVITY);
 
-  vel.x += ((fx * rx + fy * ux + fz * bx) / mass) * dt;
-  vel.y += ((fx * ry + fy * uy + fz * by) / mass - GRAVITY) * dt;
-  vel.z += ((fx * rz + fy * uz + fz * bz) / mass) * dt;
+  const out = around.force;
+  vel.x += ((fx * rx + fy * ux + fz * bx + out.x) / mass) * dt;
+  vel.y += ((fx * ry + fy * uy + fz * by + out.y) / mass - GRAVITY) * dt;
+  vel.z += ((fx * rz + fy * uz + fz * bz + out.z) / mass) * dt;
   s.position.x += vel.x * dt;
   s.position.y += vel.y * dt;
   s.position.z += vel.z * dt;
@@ -180,5 +202,5 @@ export function stepFlight(s: FlightState, spec: AircraftSpec, cmd: Controls, ef
 
 export const levelFlight = (position: Vec3, rotation: Quat, velocity: Vec3): FlightState => ({
   position: { ...position }, velocity: { ...velocity }, rotation: { ...rotation }, omega: v3(),
-  surfaces: { pitch: 0, roll: 0, yaw: 0, throttle: 0.8 }, alpha: 0, g: 1, load: 0, brakes: false,
+  surfaces: { pitch: 0, roll: 0, yaw: 0, throttle: 0.8 }, alpha: 0, g: 1, load: 0, brakes: false, gear: 0, flaps: 0, hook: 0,
 });

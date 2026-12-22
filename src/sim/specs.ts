@@ -24,6 +24,9 @@ export interface AircraftSpec {
   elevatorStiffening: number;
   aileronStiffening: number;
   guns: { positions: Vec3[]; roundsPerSecond: number; roundsPerGun: number; muzzleSpeed: number; damage: number; convergence: number };
+  /** Main wheels (mirrored left and right) and tail wheel, in the body frame. */
+  wheels: { main: Vec3; tail: Vec3 };
+  propeller: { radius: number; z: number };
   /** Bombs carried, if any. */
   bombs?: { count: number; mass: number };
   hasDiveBrakes?: boolean;
@@ -50,6 +53,7 @@ export const SPECS = {
     inertia: v3(8500, 14500, 7000),
     power: 895e3, staticThrust: 13500, criticalAltitude: 4000,
     cd0: 0.0255, clMax: 1.5, aileronPower: 0.085, elevatorStiffening: 4300, aileronStiffening: 7000,
+    wheels: { main: v3(1.05, -1.78, -0.75), tail: v3(0, -0.45, 4.6) }, propeller: { radius: 1.49, z: -2.99 },
     guns: {
       positions: [2.3, 2.7, 3.5].flatMap((x) => [v3(-x, -0.2, -1.2), v3(x, -0.2, -1.2)]),
       roundsPerSecond: 12, roundsPerGun: 240, muzzleSpeed: 870, damage: 1, convergence: 300,
@@ -63,6 +67,7 @@ export const SPECS = {
     inertia: v3(6200, 10600, 5000),
     power: 700e3, staticThrust: 10800, criticalAltitude: 4200,
     cd0: 0.0215, clMax: 1.5, aileronPower: 0.09, elevatorStiffening: 3300, aileronStiffening: 4300,
+    wheels: { main: v3(1.75, -1.74, -0.75), tail: v3(0, -0.4, 4.7) }, propeller: { radius: 1.45, z: -3.14 },
     guns: {
       positions: [v3(-0.3, 0.5, -2), v3(0.3, 0.5, -2), v3(-2.4, -0.2, -1.2), v3(2.4, -0.2, -1.2)],
       roundsPerSecond: 11, roundsPerGun: 300, muzzleSpeed: 700, damage: 1.35, convergence: 250,
@@ -76,6 +81,7 @@ export const SPECS = {
     inertia: v3(10800, 18500, 9000),
     power: 745e3, staticThrust: 12500, criticalAltitude: 4000,
     cd0: 0.026, clMax: 1.5, aileronPower: 0.08, elevatorStiffening: 3900, aileronStiffening: 6500,
+    wheels: { main: v3(1.55, -1.98, -0.8), tail: v3(0, -0.5, 5.2) }, propeller: { radius: 1.65, z: -3.39 },
     guns: {
       positions: [v3(-0.3, 0.5, -2), v3(0.3, 0.5, -2)],
       roundsPerSecond: 11, roundsPerGun: 360, muzzleSpeed: 870, damage: 1, convergence: 300,

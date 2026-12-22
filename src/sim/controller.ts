@@ -1,6 +1,6 @@
 import type { Quat, Vec3 } from './math.ts';
 import type { AircraftSpec, AircraftType, Component } from './specs.ts';
-import type { ShipType } from './ships.ts';
+import type { ShipSpec, ShipType } from './ships.ts';
 
 export type Team = 'red' | 'blue';
 
@@ -17,8 +17,16 @@ export interface Command {
   fire?: boolean;
   /** Release one bomb. */
   drop?: boolean;
-  /** Dive brakes, on aircraft that have them. */
+  /** Wheel brakes on deck; dive brakes in the air, on aircraft that have them. */
   brakes?: boolean;
+  gear?: boolean;
+  /** 0 up .. 1 fully down. */
+  flaps?: number;
+  hook?: boolean;
+  /** While stopped on a carrier's lift: go down to the hangar to repair, refuel and rearm. */
+  stow?: boolean;
+  /** While in the hangar and ready: come back up. Whoever is on the lift at the time gets hurt, so look first. */
+  raise?: boolean;
 }
 
 /** Another aircraft that this one can currently see. */
@@ -31,6 +39,8 @@ export interface Contact {
   forward: Vec3;
   up: Vec3;
   range: number;
+  /** Id of the ship whose deck it is standing on, or -1. */
+  onDeck: number;
 }
 
 /** Ships are big and slow, so they can be seen from anywhere in the battle area. */
@@ -42,6 +52,10 @@ export interface ShipContact {
   velocity: Vec3;
   range: number;
   health: number;
+  rotation: Quat;
+  /** Compass heading, radians clockwise from north (-z). */
+  heading: number;
+  spec: ShipSpec;
 }
 
 export interface SelfState {
@@ -57,7 +71,10 @@ export interface SelfState {
   right: Vec3;
   /** Body-frame angular velocity: x pitch up, y yaw left, z roll left. */
   omega: Vec3;
+  /** Speed through the air. */
   speed: number;
+  /** Velocity through the air, that is, `velocity` minus the wind. */
+  airVelocity: Vec3;
   altitude: number;
   /** Angle of attack, radians. */
   alpha: number;
@@ -68,6 +85,17 @@ export interface SelfState {
   /** Condition of each component, 1 = undamaged, 0 = gone. */
   health: Record<Component, number>;
   burning: boolean;
+  gear: number;
+  flaps: number;
+  hook: number;
+  /** Id of the ship whose deck the wheels are on, or -1. */
+  onDeck: number;
+  /** An arrestor cable is holding the hook. */
+  hooked: boolean;
+  /** In a carrier's hangar. */
+  below: boolean;
+  /** When below: whether repairs and rearming are finished. */
+  ready: boolean;
 }
 
 export interface Observation {
@@ -79,6 +107,8 @@ export interface Observation {
   contacts: Contact[];
   /** All ships still afloat, nearest first. */
   ships: ShipContact[];
+  /** Where the air is going, metres per second. */
+  wind: Vec3;
   /** Radius of the battle area around the origin. */
   arenaRadius: number;
 }
@@ -88,3 +118,13 @@ export interface Controller {
   update(obs: Observation): Command;
 }
 export type ControllerFactory = (info: { id: number; team: Team; type: AircraftType; random: () => number }) => Controller;
+
+/** What a team's captain sees when deciding where its ships should steer. */
+export interface CaptainView {
+  time: number;
+  wind: Vec3;
+  ships: ShipContact[];
+  aircraft: { id: number; position: Vec3; velocity: Vec3; onDeck: number; below: boolean; gear: number }[];
+}
+/** Called once a second. Returns the ordered heading for each ship id; ships not mentioned keep their last order. */
+export type Captain = (view: CaptainView) => Record<number, number>;

@@ -1,14 +1,17 @@
 import { exp, hypot, log } from './exact.ts';
-import type { Command, Contact, Controller, ControllerFactory, Team } from './controller.ts';
+import { type Wire, aircraftTouch, fromShip, hookTip, pullWire, restingPose, shipPointVelocity, toShip, touchDeck, wireLength } from './deck.ts';
+import type { Captain, Command, Contact, Controller, ControllerFactory, ShipContact, Team } from './controller.ts';
 import { type FlightState, levelFlight, stepFlight } from './flight.ts';
 import {
-  type Vec3, add, addScaled, attitude, distance, length, makeRng, normalize, rotate, scale, square, sub, unrotate, v3,
+  type Quat, type Vec3, add, addScaled, attitude, distance, length, makeRng, normalize, multiply, rotate, square, sub, unrotate, v3,
 } from './math.ts';
 import {
   HEAVY_GUN, LIGHT_GUN, SHIP_ID, type Ship, type ShipEntry, createShip, fireGuns, insideShip, moveShip, shipDistance,
 } from './ships.ts';
 import { type AircraftSpec, type AircraftType, COMPONENTS, type Component, SPECS } from './specs.ts';
 
+/** Time to repair, refuel and rearm in the hangar. */
+export const TURNAROUND = 40;
 export const TICK = 1 / 120;
 /** Controllers run at 30 Hz. */
 const CONTROL_INTERVAL = 4;
@@ -25,8 +28,17 @@ export interface Aircraft extends FlightState {
   pilot: string;
   controller: Controller;
   command: Required<Command>;
-  /** alive: fighting. falling: out of the fight, still in the air. gone: removed. */
-  status: 'alive' | 'falling' | 'gone';
+  /** alive: in action, in the air or on deck. hangar: below decks. falling: wrecked but still there. gone: removed. */
+  status: 'alive' | 'hangar' | 'falling' | 'gone';
+  /** Index of the ship whose deck the wheels are on, or -1. */
+  deck: number;
+  /** Standing still with the brakes on: fixed to the deck. */
+  parked: { position: Vec3; rotation: Quat } | null;
+  wire: Wire | null;
+  hookZ: number;
+  readyAt: number;
+  /** Wrecked on deck, to be pushed over the side rather than explode. */
+  wreck: boolean;
   health: Record<Component, number>;
   rounds: number;
   bombs: number;
@@ -57,6 +69,11 @@ export type SimEvent =
   | { kind: 'muzzle'; time: number; owner: number; position: Vec3; direction: Vec3 }
   | { kind: 'flak'; time: number; team: Team; position: Vec3 }
   | { kind: 'ricochet'; time: number; position: Vec3 }
+  | { kind: 'takeoff'; time: number; id: number; ship: number }
+  | { kind: 'touchdown'; time: number; id: number; ship: number; sink: number; position: Vec3 }
+  | { kind: 'trap'; time: number; id: number; ship: number; wire: number }
+  /** A wreck pushed over the side. */
+  | { kind: 'cleared'; time: number; target: number; position: Vec3 }
   | { kind: 'sunk'; time: number; target: number; by: number };
 
 export interface Entry {
@@ -67,8 +84,10 @@ export interface Entry {
   position: Vec3;
   heading: number;
   speed: number;
+  /** Start parked on a ship instead: index into `ships`, and place on its deck. */
+  deck?: { ship: number; x: number; z: number };
 }
-export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; timeLimit?: number; arenaRadius?: number }
+export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; wind?: Vec3; captains?: Partial<Record<Team, Captain>>; timeLimit?: number; arenaRadius?: number }
 export interface Result { winner: Team | 'draw'; reason: string; time: number }
 
 /** Closed form for quadratic drag plus gravity, shared with the renderer so tracers match real rounds. */
@@ -105,6 +124,8 @@ export class World {
   readonly timeLimit: number;
   readonly arenaRadius: number;
   readonly seed: number;
+  readonly wind: Vec3;
+  private readonly captains: Partial<Record<Team, Captain>>;
   private readonly random: () => number;
   private readonly grid = new Map<number, Aircraft[]>();
 
@@ -113,30 +134,36 @@ export class World {
     this.timeLimit = options.timeLimit ?? 300;
     this.arenaRadius = options.arenaRadius ?? 15000;
     this.random = makeRng(options.seed);
+    this.wind = options.wind ?? v3();
+    this.captains = options.captains ?? {};
+    options.ships?.forEach((e, i) => this.ships.push(createShip(e, i, this.random)));
     options.entries.forEach((e, id) => {
       const spec: AircraftSpec = SPECS[e.type];
       const rotation = attitude(e.heading, 0.01);
       this.aircraft.push({
-        ...levelFlight(e.position, rotation, scale(rotate(rotation, v3(0, 0, -1)), e.speed)),
+        ...levelFlight(e.position, rotation, addScaled(this.wind, rotate(rotation, v3(0, 0, -1)), e.speed)),
         id, team: e.team, type: e.type, spec, pilot: e.pilot,
         controller: e.create({ id, team: e.team, type: e.type, random: makeRng((options.seed * 7919 + id * 104729) >>> 0) }),
-        command: { pitch: 0, roll: 0, yaw: 0, throttle: 0.8, fire: false, drop: false, brakes: false },
+        command: { pitch: 0, roll: 0, yaw: 0, throttle: 0.8, fire: false, drop: false, brakes: false, gear: false, flaps: 0, hook: false, stow: false, raise: false },
         status: 'alive',
         health: { engine: 1, controls: 1, fuel: 1, leftWing: 1, rightWing: 1, tail: 1 },
         rounds: spec.guns.positions.length * spec.guns.roundsPerGun,
         bombs: spec.bombs?.count ?? 0, load: spec.bombs ? spec.bombs.count * spec.bombs.mass : 0,
         gunTimer: 0, nextGun: 0, burning: false, fuse: Infinity, lastHitBy: -1, kills: 0, damageDealt: 0, outsideFor: 0,
+        deck: -1, parked: null, wire: null, hookZ: 0, readyAt: 0, wreck: false,
       });
+      if (e.deck) this.park(this.aircraft[id], e.deck.ship, e.deck.x, e.deck.z);
     });
-    options.ships?.forEach((e, i) => this.ships.push(createShip(e, i, this.random)));
   }
 
   step(): void {
     this.events = [];
+    if (this.tick % 120 === 0) this.runCaptains();
     if (this.tick % CONTROL_INTERVAL === 0) this.runControllers();
-    for (const a of this.aircraft) if (a.status !== 'gone') this.fly(a);
+    for (const s of this.ships) moveShip(s, this.time, TICK);
+    for (const a of this.aircraft) if (a.status === 'alive' || a.status === 'falling') this.fly(a);
     this.collide();
-    this.sail();
+    this.fireShips();
     this.moveRounds();
     this.moveBombs();
     this.tick++;
@@ -150,7 +177,7 @@ export class World {
       // One snapshot per aircraft, shared by everyone who can see it and frozen so nobody can alter it.
       this.sightingsTick = this.tick;
       this.sightings = this.aircraft.filter((b) => b.status === 'alive').map((b) => ({
-        id: b.id, team: b.team, type: b.type,
+        id: b.id, team: b.team, type: b.type, onDeck: b.deck < 0 ? -1 : this.ships[b.deck].id,
         position: Object.freeze({ ...b.position }), velocity: Object.freeze({ ...b.velocity }),
         forward: Object.freeze(rotate(b.rotation, v3(0, 0, -1))), up: Object.freeze(rotate(b.rotation, v3(0, 1, 0))),
       }));
@@ -176,25 +203,49 @@ export class World {
     return [...friends, ...enemies].sort((p, q) => ranges[p] - ranges[q]).map((i) => ({ ...this.sightings[i], range: ranges[i] }));
   }
 
+  private shipContact(s: Ship, from: Vec3): ShipContact {
+    return {
+      id: s.id, team: s.team, type: s.type, position: { ...s.position }, velocity: { ...s.velocity }, range: shipDistance(s, from),
+      health: s.health, rotation: { ...s.rotation }, heading: s.heading, spec: s.spec,
+    };
+  }
+
+  private runCaptains(): void {
+    for (const team of ['red', 'blue'] as const) {
+      const captain = this.captains[team];
+      if (!captain) continue;
+      const ours = this.ships.filter((s) => s.team === team && s.health > 0);
+      if (!ours.length) continue;
+      const orders = captain({
+        time: this.time, wind: { ...this.wind }, ships: ours.map((s) => this.shipContact(s, s.position)),
+        aircraft: this.aircraft.filter((a) => a.team === team && (a.status === 'alive' || a.status === 'hangar')).map((a) => ({
+          id: a.id, position: { ...a.position }, velocity: { ...a.velocity }, onDeck: a.deck < 0 ? -1 : this.ships[a.deck].id,
+          below: a.status === 'hangar', gear: a.gear,
+        })),
+      });
+      for (const s of ours) if (Number.isFinite(orders[s.id])) s.helm = orders[s.id];
+    }
+  }
+
   private runControllers(): void {
     // All controllers see the same instant, so the order they run in cannot matter.
     const decisions: [Aircraft, Command][] = [];
     for (const a of this.aircraft) {
-      if (a.status !== 'alive') continue;
+      if (a.status !== 'alive' && a.status !== 'hangar') continue;
       let command: Command = {};
       try {
+        const air = sub(a.velocity, this.wind);
         command = a.controller.update({
-          time: this.time, dt: CONTROL_INTERVAL * TICK, arenaRadius: this.arenaRadius, contacts: this.contactsFor(a),
-          ships: this.ships.filter((s) => s.health > 0).map((s) => ({
-            id: s.id, team: s.team, type: s.type, position: { ...s.position }, velocity: { ...s.velocity },
-            range: shipDistance(s, a.position), health: s.health,
-          })).sort((p, q) => p.range - q.range),
+          time: this.time, dt: CONTROL_INTERVAL * TICK, arenaRadius: this.arenaRadius, wind: { ...this.wind }, contacts: this.contactsFor(a),
+          ships: this.ships.filter((s) => s.health > 0).map((s) => this.shipContact(s, a.position)).sort((p, q) => p.range - q.range),
           self: {
             id: a.id, team: a.team, type: a.type, spec: a.spec,
-            position: { ...a.position }, velocity: { ...a.velocity }, rotation: { ...a.rotation }, omega: { ...a.omega },
+            position: { ...a.position }, velocity: { ...a.velocity }, airVelocity: air, rotation: { ...a.rotation }, omega: { ...a.omega },
             forward: rotate(a.rotation, v3(0, 0, -1)), up: rotate(a.rotation, v3(0, 1, 0)), right: rotate(a.rotation, v3(1, 0, 0)),
-            speed: length(a.velocity), altitude: a.position.y, alpha: a.alpha, g: a.g, throttle: a.surfaces.throttle,
+            speed: length(air), altitude: a.position.y, alpha: a.alpha, g: a.g, throttle: a.surfaces.throttle,
             rounds: a.rounds, bombs: a.bombs, health: { ...a.health }, burning: a.burning,
+            gear: a.gear, flaps: a.flaps, hook: a.hook, onDeck: a.deck < 0 ? -1 : this.ships[a.deck].id, hooked: a.wire !== null,
+            below: a.status === 'hangar', ready: a.status === 'hangar' && this.time >= a.readyAt,
           },
         }) ?? {};
       } catch (error) {
@@ -204,32 +255,135 @@ export class World {
       decisions.push([a, command]);
     }
     for (const [a, c] of decisions) {
-      for (const k of ['pitch', 'roll', 'yaw', 'throttle'] as const) {
+      for (const k of ['pitch', 'roll', 'yaw', 'throttle', 'flaps'] as const) {
         const value = c[k];
         if (typeof value === 'number' && Number.isFinite(value)) a.command[k] = value;
       }
-      for (const k of ['fire', 'brakes'] as const) if (c[k] !== undefined) a.command[k] = c[k] === true;
-      a.command.drop = c.drop === true;
+      for (const k of ['fire', 'brakes', 'gear', 'hook'] as const) if (c[k] !== undefined) a.command[k] = c[k] === true;
+      for (const k of ['drop', 'stow', 'raise'] as const) a.command[k] = c[k] === true;
+      if (a.status === 'hangar' && a.command.raise && this.time >= a.readyAt) {
+        const deck = this.ships[a.deck].spec.flightDeck!, lift = deck.elevators[deck.launchElevator];
+        this.park(a, a.deck, lift.x, lift.z);
+      }
     }
   }
 
+  /** Stand an aircraft on a deck, facing the bow. */
+  private park(a: Aircraft, ship: number, x: number, z: number): void {
+    const { pitch, height } = restingPose(a.spec), s = this.ships[ship];
+    a.status = 'alive';
+    a.deck = ship;
+    a.parked = { position: v3(x, s.spec.flightDeck!.height + height, z), rotation: attitude(0, pitch) };
+    a.gear = a.flaps = 1;
+    a.hook = 0;
+    a.surfaces = { pitch: 0, roll: 0, yaw: 0, throttle: 0 };
+    Object.assign(a.command, { throttle: 0, brakes: true, gear: true, flaps: 1, hook: false, fire: false });
+    this.holdOnDeck(a, s);
+  }
+  private holdOnDeck(a: Aircraft, s: Ship): void {
+    a.position = fromShip(s, a.parked!.position);
+    a.rotation = multiply(s.rotation, a.parked!.rotation);
+    a.velocity = shipPointVelocity(s, a.parked!.position, TICK);
+    a.omega = v3();
+    a.g = 1;
+    a.alpha = 0;
+  }
+
+  /** Contact between one aircraft and any ship it is close to. Returns the outside forces for the flight model. */
+  private meetShips(a: Aircraft): { force: Vec3; torque: Vec3 } {
+    let force = v3(), torque = v3();
+    const was = a.deck;
+    a.deck = -1;
+    if (a.position.y > 60) { a.wire = null; return { force, torque }; }
+    this.ships.forEach((s, i) => {
+      const deck = s.spec.flightDeck, reach = s.spec.length / 2 + 12;
+      if (Math.abs(a.position.x - s.position.x) > reach || Math.abs(a.position.z - s.position.z) > reach) return;
+      if (!deck) {
+        if (insideShip(s, a.position)) this.crash(a, 'flew into a ship', false);
+        return;
+      }
+      const c = touchDeck(a, a.spec, s, a.command.brakes, TICK);
+      force = add(force, c.force);
+      torque = add(torque, c.torque);
+      if (c.touching) {
+        a.deck = i;
+        if (was < 0 && a.status === 'alive') {
+          const relative = sub(a.velocity, shipPointVelocity(s, toShip(s, a.position), TICK));
+          this.events.push({ kind: 'touchdown', time: this.time, id: a.id, ship: s.id, sink: -relative.y, position: { ...a.position } });
+        }
+      }
+      if (c.crash) this.crash(a, c.crash, c.crash !== 'flew into a ship' && c.crash !== 'hit the island');
+
+      // The hook catches a cable if it is touching the deck as it passes over one.
+      const tip = toShip(s, add(a.position, rotate(a.rotation, hookTip(a.spec))));
+      if (a.hook > 0.9 && !a.wire && a.status === 'alive' && Math.abs(tip.x) < deck.wireReach && tip.y < deck.height + 0.12 && tip.y > deck.height - 1.5) {
+        const index = deck.wires.findIndex((z) => a.hookZ > z && tip.z <= z);
+        if (index >= 0) {
+          a.wire = { ship: i, index, payout: wireLength(s, index, a.spec, a) };
+          this.events.push({ kind: 'trap', time: this.time, id: a.id, ship: s.id, wire: index + 1 });
+        }
+      }
+      a.hookZ = tip.z;
+      if (a.wire && a.wire.ship === i) {
+        if (a.hook < 0.5) a.wire = null;
+        else {
+          const pull = pullWire(a, a.spec, s, a.wire, TICK);
+          force = add(force, pull.force);
+          torque = add(torque, pull.torque);
+        }
+      }
+    });
+    if (was >= 0 && a.deck < 0 && a.status === 'alive') this.events.push({ kind: 'takeoff', time: this.time, id: a.id, ship: this.ships[was].id });
+    return { force, torque };
+  }
+
+  /** Wreck an aircraft. A wreck that stays on a deck blocks it until the crew clears it. */
+  private crash(a: Aircraft, cause: string, staysOnDeck: boolean): void {
+    if (a.status === 'alive') { a.lastHitBy = -1; this.destroy(a, cause); }
+    else if (a.wreck) return;
+    a.wreck = staysOnDeck;
+    a.fuse = staysOnDeck ? this.time + 15 + 10 * this.random() : this.time;
+  }
+
   private fly(a: Aircraft): void {
-    if (a.status === 'falling') Object.assign(a.command, { pitch: 0, throttle: 0, fire: false, brakes: false });
-    const h = a.health;
-    a.brakes = a.command.brakes && a.spec.hasDiveBrakes === true;
-    stepFlight(a, a.spec, a.command, {
-      engine: h.engine > 0 ? 0.35 + 0.65 * h.engine : 0,
-      leftWing: h.leftWing, rightWing: h.rightWing, tail: h.tail, controls: a.status === 'alive' ? 0.6 + 0.4 * h.controls : 0,
-    }, TICK);
+    const c = a.command, h = a.health;
+    if (a.status === 'falling') Object.assign(c, { pitch: 0, throttle: 0, fire: false, brakes: a.wreck });
+    const toward = (now: number, want: number, seconds: number) => now + Math.max(-TICK / seconds, Math.min(TICK / seconds, want - now));
+    // The gear cannot fold while the aircraft is standing on it.
+    a.gear = toward(a.gear, c.gear || a.deck >= 0 ? 1 : 0, 4);
+    a.flaps = toward(a.flaps, Math.max(0, Math.min(1, c.flaps)), 3);
+    a.hook = toward(a.hook, c.hook ? 1 : 0, 1);
+
+    if (a.parked) {
+      const s = this.ships[a.deck];
+      if (c.brakes && c.throttle < 0.15 && s.health > 0) {
+        this.holdOnDeck(a, s);
+        a.surfaces.throttle = c.throttle;
+        const deck = s.spec.flightDeck!, at = a.parked.position;
+        if (a.status === 'alive' && c.stow && deck.elevators.some((e) => Math.abs(at.x - e.x) < 5 && Math.abs(at.z - e.z) < 5)) {
+          this.strikeBelow(a);
+          return;
+        }
+      } else a.parked = null;
+    }
+    if (!a.parked) {
+      const outside = this.meetShips(a);
+      a.brakes = c.brakes && a.spec.hasDiveBrakes === true && a.deck < 0;
+      stepFlight(a, a.spec, c, {
+        engine: h.engine > 0 ? 0.35 + 0.65 * h.engine : 0,
+        leftWing: h.leftWing, rightWing: h.rightWing, tail: h.tail, controls: a.status === 'alive' ? 0.6 + 0.4 * h.controls : 0,
+      }, TICK, { wind: this.wind, ...outside });
+      if (a.deck >= 0 && !a.wire && c.brakes && c.throttle < 0.15) {
+        const s = this.ships[a.deck], local = toShip(s, a.position);
+        const settled = length(sub(a.velocity, shipPointVelocity(s, local, TICK))) < 0.2 && length(a.omega) < 0.08;
+        if (settled && s.health > 0) a.parked = { position: local, rotation: multiply({ x: -s.rotation.x, y: -s.rotation.y, z: -s.rotation.z, w: s.rotation.w }, a.rotation) };
+      }
+    }
     if (a.status === 'alive') {
       this.shoot(a);
-      if (a.command.drop && a.bombs > 0) this.dropBomb(a);
+      if (c.drop && a.bombs > 0) this.dropBomb(a);
     }
 
-    if (a.position.y < 40 && this.ships.some((s) => insideShip(s, a.position))) {
-      if (a.status === 'alive') this.destroy(a, 'flew into a ship');
-      a.fuse = this.time;
-    }
     if (a.position.y <= 0) {
       if (a.status === 'alive') this.destroy(a, 'hit the sea');
       this.events.push({ kind: 'splash', time: this.time, target: a.id, position: v3(a.position.x, 0, a.position.z) });
@@ -238,8 +392,12 @@ export class World {
     }
     if (this.time >= a.fuse) {
       if (a.status === 'alive') this.destroy(a, 'burned');
-      this.events.push({ kind: 'explosion', time: this.time, target: a.id, position: { ...a.position }, velocity: { ...a.velocity } });
       a.status = 'gone';
+      if (a.wreck && a.deck >= 0) this.events.push({ kind: 'cleared', time: this.time, target: a.id, position: { ...a.position } });
+      else {
+        this.events.push({ kind: 'explosion', time: this.time, target: a.id, position: { ...a.position }, velocity: { ...a.velocity } });
+        this.blast(a.position, 15, 3, a);
+      }
       return;
     }
     if (a.status === 'alive') {
@@ -249,6 +407,29 @@ export class World {
         this.destroy(a, 'left the battle');
         a.status = 'gone';
       }
+    }
+  }
+
+  private strikeBelow(a: Aircraft): void {
+    a.status = 'hangar';
+    a.parked = null;
+    a.readyAt = this.time + TURNAROUND;
+    a.health = { engine: 1, controls: 1, fuel: 1, leftWing: 1, rightWing: 1, tail: 1 };
+    a.burning = false;
+    a.fuse = Infinity;
+    a.rounds = a.spec.guns.positions.length * a.spec.guns.roundsPerGun;
+    a.bombs = a.spec.bombs?.count ?? 0;
+    a.load = a.spec.bombs ? a.spec.bombs.count * a.spec.bombs.mass : 0;
+  }
+
+  /** Splinters and fire around an explosion, which hurt whoever is parked nearby. */
+  private blast(at: Vec3, radius: number, strength: number, by: { lastHitBy?: number; owner?: number; team: Team }): void {
+    for (const a of this.aircraft) {
+      if (a.status !== 'alive') continue;
+      const near = 1 - distance(a.position, at) / radius;
+      if (near <= 0) continue;
+      for (let i = Math.ceil(near * strength * 3 * this.random()); i > 0 && a.status === 'alive'; i--)
+        this.damage(a, COMPONENTS[Math.floor(this.random() * COMPONENTS.length)], { owner: by.owner ?? -1, team: by.team, damage: 1.5 + near * strength }, { ...a.position });
     }
   }
 
@@ -269,6 +450,7 @@ export class World {
       const ship = this.ships.find((s) => insideShip(s, b.position));
       if (!ship && b.position.y > 0) { this.bombs[kept++] = b; continue; }
       if (ship) this.damageShip(ship, 0.8 + 0.4 * this.random(), b);
+      if (ship) this.blast(b.position, 38, 6, b);
       else for (const s of this.ships) if (insideShip(s, b.position, 14)) this.damageShip(s, 0.15, b);
       this.events.push({
         kind: 'impact', time: this.time, bomb: b.id, by: b.owner, target: ship?.id ?? null, position: { ...b.position, y: Math.max(0, b.position.y) },
@@ -282,13 +464,17 @@ export class World {
     s.health = Math.max(0, s.health - amount / s.spec.toughness);
     if (s.health > 0) return;
     s.sunkAt = this.time;
+    for (const a of this.aircraft)
+      if (a.status === 'hangar' && this.ships[a.deck] === s) {
+        a.status = 'gone';
+        this.events.push({ kind: 'destroyed', time: this.time, target: a.id, by: b.owner, cause: 'lost with the ship' });
+      }
     this.events.push({ kind: 'sunk', time: this.time, target: s.id, by: b.owner });
   }
 
-  /** Move ships, fire their guns and burst any flak shells that are due. */
-  private sail(): void {
+  /** Fire the ships' guns and burst any flak shells that are due. */
+  private fireShips(): void {
     for (const s of this.ships) {
-      moveShip(s, this.time, TICK);
       const targets = this.aircraft.filter((a) => a.status === 'alive' && a.team !== s.team);
       fireGuns(s, targets, this.time, this.random, {
         round: (origin, velocity) => {
@@ -350,7 +536,7 @@ export class World {
   private collide(): void {
     this.grid.clear();
     for (const a of this.aircraft) {
-      if (a.status === 'gone') continue;
+      if (a.status === 'gone' || a.status === 'hangar') continue;
       const { x, y, z } = a.position;
       const r = a.spec.wingSpan * 0.6 + 4;
       for (let i = Math.floor((x - r) / CELL); i <= Math.floor((x + r) / CELL); i++)
@@ -360,11 +546,9 @@ export class World {
             const bucket = this.grid.get(key);
             if (!bucket) { this.grid.set(key, [a]); continue; }
             for (const b of bucket) {
-              if (b.status === 'gone' || distance(a.position, b.position) > 6.5) continue;
-              for (const c of [a, b]) {
-                if (c.status === 'alive') { c.lastHitBy = -1; this.destroy(c, 'collision'); }
-                c.fuse = this.time;
-              }
+              if ((a.parked && b.parked) || !aircraftTouch(a, a.spec, b, b.spec)) continue;
+              // Aircraft that touch are wrecked. On a deck the wreckage stays put and is in the way.
+              for (const c of [a, b]) this.crash(c, 'collision', c.deck >= 0);
             }
             bucket.push(a);
           }
@@ -394,7 +578,7 @@ export class World {
     let best = Infinity, victim: Aircraft | null = null, part: Component = 'fuel';
     for (const a of bucket) {
       // Ship gunners hold their fire around friends; aircraft get no such protection.
-      if (a.id === r.owner || a.status === 'gone' || (r.owner >= SHIP_ID && r.team === a.team)) continue;
+      if (a.id === r.owner || a.status === 'gone' || a.status === 'hangar' || (r.owner >= SHIP_ID && r.team === a.team)) continue;
       // Work in the target's frame, taking its own movement during the tick into account.
       const p0 = unrotate(a.rotation, sub(from, addScaled(a.position, a.velocity, -TICK)));
       const p1 = unrotate(a.rotation, sub(to, a.position));
@@ -418,7 +602,7 @@ export class World {
     this.events.push({ kind: 'hit', time: this.time, target: a.id, by: r.owner, component: part, position, velocity: { ...a.velocity } });
     if (a.status !== 'alive') return;
     const amount = (r.damage * (0.7 + 0.6 * this.random())) / a.spec.hull[part].toughness;
-    if (r.team !== a.team && r.owner < SHIP_ID) this.aircraft[r.owner].damageDealt += Math.min(amount, a.health[part]);
+    if (r.team !== a.team && r.owner >= 0 && r.owner < SHIP_ID) this.aircraft[r.owner].damageDealt += Math.min(amount, a.health[part]);
     a.health[part] = Math.max(0, a.health[part] - amount);
     a.lastHitBy = r.owner;
     if (part === 'fuel' && !a.burning && a.health.fuel < 0.5 && this.random() < 0.3) {
@@ -436,6 +620,7 @@ export class World {
     a.status = 'falling';
     a.burning = true;
     a.fuse = Math.min(a.fuse, this.time + 5 + 12 * this.random());
+    a.wire = null;
     a.command.roll = this.random() * 2 - 1;
     a.command.yaw = this.random() * 2 - 1;
     const by = a.lastHitBy;
@@ -446,7 +631,7 @@ export class World {
   private judge(): void {
     const alive = { red: 0, blue: 0 }, dealt = { red: 0, blue: 0 };
     for (const a of this.aircraft) {
-      if (a.status === 'alive') alive[a.team]++;
+      if (a.status === 'alive' || a.status === 'hangar') alive[a.team]++;
       dealt[a.team] += a.damageDealt;
     }
     const lead = (s: { red: number; blue: number }, by = 0): Team | null =>
@@ -464,7 +649,7 @@ export class World {
       if (s.type === 'carrier' && s.health > 0) afloat[s.team]++;
       points[s.team === 'red' ? 'blue' : 'red'] += (1 - s.health) * (s.type === 'carrier' ? 20 : 5);
     }
-    for (const a of this.aircraft) if (a.status !== 'alive') points[a.team === 'red' ? 'blue' : 'red']++;
+    for (const a of this.aircraft) if (a.status === 'falling' || a.status === 'gone') points[a.team === 'red' ? 'blue' : 'red']++;
     const hadCarrier = (t: Team) => this.ships.some((s) => s.team === t && s.type === 'carrier');
     const lost = (t: Team) => hadCarrier(t) && afloat[t] === 0;
     if (this.bombs.length > 0) return; // let bombs in the air land first

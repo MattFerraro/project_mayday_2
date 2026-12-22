@@ -1,5 +1,6 @@
-import { exp } from './exact.ts';
 import { type Quat, type Vec3, add, addScaled, attitude, clamp, distance, length, normalize, rotate, scale, sub, unrotate, v3 } from './math.ts';
+import type { FlightDeck } from './deck.ts';
+import { cos, exp, sin } from './exact.ts';
 import type { Team } from './controller.ts';
 
 export interface ShipSpec {
@@ -15,6 +16,11 @@ export interface ShipSpec {
   lightGuns: Vec3[];
   /** Heavy guns firing time-fused flak shells. */
   heavyGuns: Vec3[];
+  /** How hard it can turn, radians per second. */
+  turnRate: number;
+  /** Swell: pitch and roll amplitude, radians. */
+  sway: { pitch: number; roll: number };
+  flightDeck?: FlightDeck;
 }
 const alongSides = (count: number, halfBeam: number, height: number, from: number, to: number) =>
   Array.from({ length: count }, (_, i) =>
@@ -24,10 +30,18 @@ export const SHIPS = {
   carrier: {
     name: 'Carrier', length: 247, beam: 33, deck: 17, speed: 14, toughness: 4,
     lightGuns: alongSides(16, 15.5, 15, -95, 95), heavyGuns: alongSides(8, 15, 14, -108, 108),
+    turnRate: 0.028, sway: { pitch: 0.005, roll: 0.008 },
+    flightDeck: {
+      height: 17.12, halfWidth: 15.2, halfLength: 118,
+      island: { min: v3(10.9, 17.5, -22), max: v3(16.2, 40, 24.2) },
+      wires: Array.from({ length: 9 }, (_, i) => 103.6 - i * 5.2), wireReach: 13,
+      elevators: [{ x: -1.5, z: -72 }, { x: -1.5, z: 8 }, { x: -1.5, z: 66 }], launchElevator: 1,
+    },
   },
   destroyer: {
     name: 'Destroyer', length: 106, beam: 11, deck: 5.5, speed: 15, toughness: 1.2,
     lightGuns: alongSides(6, 4, 8, -18, 30), heavyGuns: [v3(0, 8, -36), v3(0, 10.5, -28), v3(0, 9, 28), v3(0, 7, 38)],
+    turnRate: 0.045, sway: { pitch: 0.012, roll: 0.03 },
   },
 } satisfies Record<string, ShipSpec>;
 export type ShipType = keyof typeof SHIPS;
@@ -42,8 +56,12 @@ export interface Ship {
   spec: ShipSpec;
   position: Vec3;
   heading: number;
-  turnRate: number;
+  /** Heading the captain has ordered, if any. */
+  helm: number | null;
+  yawRate: number;
   rotation: Quat;
+  /** Pose one tick ago, from which the motion of any point on the ship follows. */
+  before: { position: Vec3; rotation: Quat };
   velocity: Vec3;
   health: number;
   sunkAt: number;
@@ -58,23 +76,41 @@ export function createShip(e: ShipEntry, index: number, random: () => number): S
   const rotation = attitude(e.heading);
   return {
     id: SHIP_ID + index, team: e.team, type: e.type, spec, position: { ...e.position, y: 0 }, heading: e.heading,
-    turnRate: ((e.turnRate ?? 0) * Math.PI) / 180, rotation, velocity: scale(rotate(rotation, v3(0, 0, -1)), spec.speed),
+    helm: null, yawRate: ((e.turnRate ?? 0) * Math.PI) / 180, rotation, before: { position: { ...e.position, y: 0 }, rotation }, velocity: scale(rotate(rotation, v3(0, 0, -1)), spec.speed),
     health: 1, sunkAt: Infinity,
     mounts: [...spec.lightGuns.map((g) => mount(g, false)), ...spec.heavyGuns.map((g) => mount(g, true))],
   };
 }
 
+/** Difference between two headings, -pi..pi, positive when `to` is clockwise of `from`. */
+export const turnTo = (from: number, to: number) => {
+  const d = (to - from) / (2 * Math.PI);
+  return (d - Math.floor(d + 0.5)) * 2 * Math.PI;
+};
+
 export function moveShip(s: Ship, time: number, dt: number): void {
-  const speed = s.health > 0 ? s.spec.speed * (0.4 + 0.6 * s.health) : s.spec.speed * 0.4 * exp(-(time - s.sunkAt) / 12);
-  if (s.health > 0) s.heading += s.turnRate * dt;
-  s.rotation = attitude(s.heading);
-  s.velocity = scale(rotate(s.rotation, v3(0, 0, -1)), speed);
+  s.before = { position: s.position, rotation: s.rotation };
+  const afloat = s.health > 0, sunkFor = Math.max(0, time - s.sunkAt);
+  const speed = afloat ? s.spec.speed * (0.4 + 0.6 * s.health) : s.spec.speed * 0.4 * exp(-sunkFor / 12);
+  if (s.helm !== null) {
+    const wanted = clamp(turnTo(s.heading, s.helm) * 0.12, -s.spec.turnRate, s.spec.turnRate);
+    s.yawRate += (wanted - s.yawRate) * (1 - exp(-dt / 5));
+  }
+  if (afloat) s.heading += s.yawRate * dt;
+  // Gentle swell, plus settling by the head and rolling over when sinking.
+  const sink = Math.min(sunkFor / 70, 1), phase = s.id * 1.7;
+  const pitch = s.spec.sway.pitch * sin(time * 0.55 + phase) - sink * 0.22;
+  const roll = s.spec.sway.roll * cos(time * 0.42 + phase * 2) + sink * 0.5;
+  s.rotation = attitude(s.heading, pitch, roll);
+  s.velocity = scale(rotate(attitude(s.heading), v3(0, 0, -1)), speed);
   s.position = addScaled(s.position, s.velocity, dt);
+  s.position.y = -sink * sink * (s.spec.deck + 40);
 }
 
 /** Is a point inside the hull (or within `margin` metres of it)? */
 export function insideShip(s: Ship, p: Vec3, margin = 0): boolean {
   if (p.y > s.spec.deck + 12 + margin) return false;
+  if (s.sunkAt < Infinity && s.position.y < -s.spec.deck) return false;
   const l = unrotate(s.rotation, sub(p, s.position));
   const taper = clamp((s.spec.length / 2 - Math.abs(l.z)) / (s.spec.length * 0.15) + 0.35, 0.35, 1);
   return l.y <= s.spec.deck + margin && Math.abs(l.z) <= s.spec.length / 2 + margin && Math.abs(l.x) <= (s.spec.beam / 2) * taper + margin;

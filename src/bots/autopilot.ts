@@ -1,6 +1,6 @@
 import { acos, asin, atan2, cos, hypot } from '../sim/exact.ts';
 import type { Command, Contact, SelfState } from '../sim/controller.ts';
-import { GRAVITY, TRIM_ALPHA, airDensity, stallAlpha, stallSpeed, stickPerAlpha, wingSlope } from '../sim/flight.ts';
+import { FLAP_INCIDENCE, GRAVITY, TRIM_ALPHA, airDensity, stallAlpha, stallSpeed, stickPerAlpha, wingSlope } from '../sim/flight.ts';
 import { type Vec3, add, addScaled, clamp, dot, length, normalize, scale, smoothstep, square, sub } from '../sim/math.ts';
 
 const STILL: Vec3 = { x: 0, y: 0, z: 0 };
@@ -25,8 +25,10 @@ export function steer(self: SelfState, direction: Vec3, { maxG = 7.5, liftBias =
   const pressure = 0.5 * airDensity(self.altitude) * speed * speed;
   const mass = spec.mass + self.bombs * (spec.bombs?.mass ?? 0);
   const gPerAlpha = (pressure * spec.wingArea * wingSlope(spec)) / (mass * GRAVITY);
+  // Flaps lift more at every angle, and let the wing fly a little further before it stalls.
+  const flapped = 0.03 + FLAP_INCIDENCE * self.flaps;
   const stall = stallAlpha(spec) * 0.9;
-  const limit = Math.min(maxG, gPerAlpha * (stall + 0.03));
+  const limit = Math.min(maxG, gPerAlpha * (stall + flapped));
 
   const off = acos(clamp(dot(direction, self.forward), -1, 1));
   // Directly behind, any roll angle is as good as another: keep pulling rather than hunting left and right.
@@ -37,32 +39,34 @@ export function steer(self: SelfState, direction: Vec3, { maxG = 7.5, liftBias =
   // Desired load factor, in the body's right/up plane: weight first, then as much turn as the wing has left.
   const weight = 1 + liftBias;
   const spare = Math.sqrt(Math.max(limit * limit - weight * weight, 0.3));
-  const turn = Math.min((off * 3.5 * speed) / GRAVITY, spare);
+  // Ailerons and rudder weaken with speed, so near the stall everything has to be asked for more slowly.
+  const brisk = clamp(speed / 95, 0.3, 1);
+  const turn = Math.min((off * 3.5 * brisk * speed) / GRAVITY, spare);
   // Near the target heading, sideways corrections are gentle, because the bank that makes them takes time to build
   // and to take off again. Then add the g needed to keep up with a direction that is itself moving.
   const large = smoothstep(0.1, 0.35, off);
   const rateX = dot(rate, self.right), rateY = dot(rate, self.up);
   const near = 1 - large;
-  const sideways = clamp(((x * 1.5 + rateX) * speed) / GRAVITY, -spare, spare) * near + (x / side) * turn * large;
+  const sideways = clamp(((x * 1.5 * brisk * brisk + rateX) * speed) / GRAVITY, -spare, spare) * near + (x / side) * turn * large;
   const liftX = sideways + self.right.y * weight;
   const liftY = (y / side) * turn + clamp((rateY * speed) / GRAVITY, -spare, spare) * near + self.up.y * weight;
 
   // Nearly weightless demands have no meaningful roll angle, so fade the correction out.
   const rollError = atan2(liftX, liftY) * smoothstep(0.1, 0.6, hypot(liftX, liftY));
-  const wantedRate = clamp(rollError * 4, -3, 3);
   const fullStickRate = (spec.aileronPower * speed) / (spec.wingSpan * 0.43);
+  const wantedRate = clamp(rollError * 4 * brisk, -3, 3);
   const roll = wantedRate / fullStickRate + (wantedRate + omega.z) * 0.12;
 
   const g = clamp(liftY, -1.5, limit);
   const pitchRate = ((g - self.up.y) * GRAVITY) / speed;
-  const alpha = clamp(g / gPerAlpha - 0.03, -stall, stall);
+  const alpha = clamp(g / gPerAlpha - flapped, -stall, stall);
   const damping = (spec.tailArm / speed / 0.22) * pitchRate;
   const pitch = (alpha - TRIM_ALPHA) * stickPerAlpha(spec) + damping + (pitchRate - omega.x) * 0.45 + (alpha - self.alpha) * 0.8;
 
   // Rudder: cancel sideslip, help with the last fraction of a degree, and damp yaw. Too little damping lets the
   // aircraft fall into a Dutch roll, rocking its wings for ever.
-  const slip = dot(self.velocity, self.right) / speed;
-  const yaw = slip * 1.5 + (off < 0.15 ? x * 4 : 0) + omega.y * 1.5;
+  const slip = dot(self.airVelocity, self.right) / speed;
+  const yaw = slip * 1.5 + (off < 0.15 ? x * 4 : 0) + (omega.y * 1.5) / brisk;
   return { pitch: clamp(pitch, -1, 1), roll: clamp(roll, -1, 1), yaw: clamp(yaw, -1, 1) };
 }
 
