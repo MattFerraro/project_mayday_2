@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mayday</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/src/view/style.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+<canvas id="hud"></canvas>
+<div id="score" hidden><span id="blue"></span><time id="clock"></time><span id="red"></span></div>
+<ol id="feed" aria-live="polite"></ol>
+<p id="watching"></p>
+<main id="menu">
+  <h1>Mayday</h1>
+  <form id="setup">
+    <fieldset class="modes">
+      <legend>What to do</legend>
+      <label><input type="radio" name="mode" value="duel" checked><b>Duel</b><i>You against the baseline pilot</i></label>
+      <label><input type="radio" name="mode" value="squadron"><b>Squadron</b><i>You lead 8 fighters against 8</i></label>
+      <label><input type="radio" name="mode" value="strike"><b>Carrier strike</b><i>You fly a dive bomber at the enemy fleet</i></label>
+      <label><input type="radio" name="mode" value="watch"><b>Watch</b><i>Two fleets, 120 aircraft, no humans</i></label>
+    </fieldset>
+    <div class="row">
+      <label>Your aircraft <select name="type"><option value="wildcat">Wildcat</option><option value="zero">Zero</option></select></label>
+      <label>Battle number <input name="seed" type="number" min="1" value="1"></label>
+      <button type="submit">Take off</button>
+    </div>
+  </form>
+  <dl>
+    <div><dt>Mouse</dt><dd>aim; the aircraft follows</dd></div>
+    <div><dt>Click</dt><dd>fire</dd></div>
+    <div><dt>Shift / Z</dt><dd>throttle up / down</dd></div>
+    <div><dt>A D W S Q E</dt><dd>roll, pitch, rudder</dd></div>
+    <div><dt>G / B</dt><dd>drop bomb / dive brakes</dd></div>
+    <div><dt>V</dt><dd>change view</dd></div>
+    <div><dt>C</dt><dd>hold to look behind</dd></div>
+    <div><dt>[ ]</dt><dd>watch another aircraft</dd></div>
+    <div><dt>1 to 4</dt><dd>speed when watching</dd></div>
+    <div><dt>P, H, M</dt><dd>pause, hide display, mute</dd></div>
+  </dl>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
