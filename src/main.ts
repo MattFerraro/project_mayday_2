@@ -51,6 +51,7 @@ const orbit = { yaw: 0.6, pitch: 0.12, distance: 17 };
 const flybyAt = new THREE.Vector3(), gaze = new THREE.Vector3();
 /** Let the camera choose whom to watch on the flight deck. */
 let directing = false, directAt = 0;
+let deckView = 0;
 let smoothForward = new THREE.Vector3(0, 0, -1);
 
 let mode = 'skirmish';
@@ -71,7 +72,7 @@ function begin(chosen: string, seed: number, type: AircraftType): void {
     if (mode === 'strike') player = fighters;
   }
   if (['duel', 'squadron', 'strike', 'launch', 'landing'].includes(mode)) {
-    const pilot = (human = new HumanPilot());
+    const pilot = (human = new HumanPilot(mode === 'landing'));
     options.entries[player] = { ...options.entries[player], pilot: 'human', create: () => pilot };
   }
   world = new World(options);
@@ -83,6 +84,7 @@ function begin(chosen: string, seed: number, type: AircraftType): void {
   paused = false;
   speed = 1;
   over = -1;
+  deckView = world.aircraft[player].deck >= 0 ? 1 : 0;
   carry = 0;
   shared.uTime.value = 0;
   smoothForward = new THREE.Vector3(0, 0, -1).applyQuaternion(view.pose(focus).rotation);
@@ -136,7 +138,10 @@ function placeCamera(dt: number): void {
     const want = flying ? new THREE.Vector3(human!.aim.x, human!.aim.y, human!.aim.z) : forward;
     smoothForward.lerp(want, 1 - Math.exp(-dt * (flying ? 14 : 3))).normalize();
     const look = lookBack ? smoothForward.clone().negate() : smoothForward;
-    camera.position.copy(p).addScaledVector(look, -15).add(new THREE.Vector3(0, 3.4, 0));
+    // Sit higher and closer on deck, clear of whoever is parked behind.
+    const parked = a.deck >= 0 && !a.wire ? 1 : 0;
+    deckView += (parked - deckView) * (dt ? 1 - Math.exp(-dt * 1.2) : 0);
+    camera.position.copy(p).addScaledVector(look, -15 + deckView * 4).add(new THREE.Vector3(0, 3.4 + deckView * 2.2, 0));
     camera.lookAt(camera.position.clone().add(look));
   } else if (viewMode === 'island') {
     // From the walkway on the carrier's island, zooming in on distant aircraft.
@@ -170,7 +175,7 @@ function placeCamera(dt: number): void {
 function updateScore(): void {
   const alive = (t: Team) => world.aircraft.filter((a) => a.team === t && a.status === 'alive').length;
   $('blue').textContent = `Blue ${alive('blue')}`;
-  $('red').textContent = `${alive('red')} Red`;
+  $('red').textContent = world.aircraft.some((a) => a.team === 'red') ? `${alive('red')} Red` : '';
   const left = Math.max(0, Math.ceil(world.timeLimit - world.time));
   $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
   const a = world.aircraft[focus], status = $('watching');

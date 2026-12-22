@@ -25,6 +25,18 @@ Code that affects a match must use `src/sim/exact.ts` instead of `Math.sin`, `Ma
 - `src/bots`: the autopilot, the baseline pilots and target drones.
 - `src/view`: Three.js renderer. Models are procedural and swappable in `aircraftModels.ts`.
 
+## Carriers
+
+The engine models only what touches what: wheels with springs, grip and brakes on a deck that moves and sways,
+a hook that catches a cable if it is dragging as it crosses one, cables that pay out under tension, a uniform wind,
+and wrecks that lie where they fell. There are no rules about when a deck is busy or who may land.
+
+Procedure lives with the pilots in `src/bots/carrier.ts`: wrap any pilot in `fromCarrier` and it waits for room and
+wind, takes off, comes home when out of ammunition, holds, waves off, lands, and rearms below. `baselineCaptain`
+turns the ship into the wind. Both can be replaced, and good ones should win battles.
+
+Pilots command `gear`, `flaps`, `hook`, `brakes`, `stow` (on a lift, go below) and `raise` (come back up).
+
 ## Writing a pilot
 
     export const myPilot: ControllerFactory = ({ id, team, type, random }) => ({
@@ -34,10 +46,10 @@ Code that affects a match must use `src/sim/exact.ts` instead of `Math.sin`, `Ma
       },
     });
 
-Add it to `PILOTS` in `src/bots/baseline.ts` and run `npm run match -- --red myPilot`. Use the `random` you are
+Add it to `PILOTS` in `src/bots/pilots.ts` and run `npm run match -- --red myPilot`. Use the `random` you are
 given rather than `Math.random`, or the match will not replay.
 
 ## Not built yet
 
 A sandbox for model-written controllers, tournaments, live LLM pilots, radio and generals, saved recordings of
-human-flown matches, torpedoes. Clouds are scenery only: pilots can see through them.
+human-flown matches, torpedoes, fleet battles that start with aircraft on deck. Clouds are scenery only: pilots can see through them.

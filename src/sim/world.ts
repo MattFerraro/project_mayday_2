@@ -86,6 +86,8 @@ export interface Entry {
   speed: number;
   /** Start parked on a ship instead: index into `ships`, and place on its deck. */
   deck?: { ship: number; x: number; z: number };
+  /** Start with gear, flaps and hook down. */
+  landing?: boolean;
 }
 export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; wind?: Vec3; captains?: Partial<Record<Team, Captain>>; /** Nobody to fight: carry on until the time limit. */ practice?: boolean; timeLimit?: number; arenaRadius?: number }
 export interface Result { winner: Team | 'draw'; reason: string; time: number }
@@ -154,6 +156,7 @@ export class World {
         gunTimer: 0, nextGun: 0, burning: false, fuse: Infinity, lastHitBy: -1, kills: 0, damageDealt: 0, outsideFor: 0,
         deck: -1, parked: null, wire: null, hookZ: 0, readyAt: 0, wreck: false,
       });
+      if (e.landing) this.aircraft[id].gear = this.aircraft[id].flaps = this.aircraft[id].hook = 1;
       if (e.deck) this.park(this.aircraft[id], e.deck.ship, e.deck.x, e.deck.z);
     });
   }

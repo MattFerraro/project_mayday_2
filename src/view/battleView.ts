@@ -64,6 +64,21 @@ function paintedMaterial(detail: boolean): THREE.MeshStandardMaterial {
         }` : `if (vSurface.z > 0.5) diffuseColor.rgb = vAccent;
         diffuseColor.rgb *= 0.86 + 0.2 * soft(vLocal.xz * 0.7) + 0.12 * soft(vec2(vLocal.z * 2.0, vLocal.y * 0.4));
         if (abs(vLocalNormal.x) > 0.5 && vLocal.y < 11.0) diffuseColor.rgb *= 1.0 - 0.18 * seam(vLocal.y, 2.4, 0.03) - 0.12 * seam(vLocal.z, 9.0, 0.03);
+        if (vLocalNormal.y > 0.9 && vLocal.y > 17.0 && vLocal.y < 17.2) {
+          // Flight deck: planks laid across the ship, with steel strips, tyre marks and years of oil.
+          float plank = floor(vLocal.z / 0.16), tone = hash1(vec2(plank, floor(vLocal.x / 3.6 + hash1(vec2(plank, 3.0)))));
+          float far = clamp(fwidth(vLocal.z) * 5.0, 0.0, 1.0);
+          diffuseColor.rgb *= mix(0.78 + 0.42 * tone, 0.99, far) * (1.0 - 0.35 * seam(vLocal.z, 0.16, 0.008) * (1.0 - far));
+          diffuseColor.rgb *= 1.0 - 0.35 * seam(vLocal.z, 1.22, 0.03);
+          float worn = soft(vec2(vLocal.x * 0.9, vLocal.z * 0.035)) * smoothstep(9.0, 2.0, abs(vLocal.x + 2.0)) * smoothstep(-40.0, 60.0, vLocal.z);
+          diffuseColor.rgb *= 1.0 - 0.45 * worn;
+          diffuseColor.rgb *= 1.0 - 0.3 * smoothstep(0.62, 0.8, soft(vLocal.xz * 0.35));
+        }
+        if (abs(vLocalNormal.x) > 0.9 && vLocal.x > 10.0 && vLocal.y > 18.0 && vLocal.y < 28.0 && vLocal.z < 24.0 && vLocal.z > -22.0) {
+          vec2 cell = vec2(fract(vLocal.z / 2.1) - 0.5, fract((vLocal.y - 18.0) / 2.6) - 0.6) * vec2(2.1, 2.6);
+          float open = step(0.45, hash1(floor(vec2(vLocal.z / 2.1, (vLocal.y - 18.0) / 2.6))));
+          diffuseColor.rgb *= 1.0 - 0.8 * open * (1.0 - smoothstep(0.18, 0.21, length(cell)));
+        }
         if (vWorldY < 1.1) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.10, 0.025, 0.02), 0.8);`}`)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(vSurface.x - worn * 0.3, 0.05, 1.0);')
       .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = clamp(vSurface.y + worn, 0.0, 1.0);');
@@ -128,8 +143,8 @@ export class BattleView {
     const disc = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide,
       vertexShader: 'varying vec2 vAt; void main() { vAt = position.xy; gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0); }',
-      fragmentShader: `varying vec2 vAt; void main() { float r = length(vAt); float a = 0.10 + 0.10 * pow(0.5 + 0.5 * sin(atan(vAt.y, vAt.x) * 3.0 ), 3.0);
-        vec3 c = mix(vec3(0.05), vec3(0.75, 0.55, 0.10), smoothstep(1.36, 1.40, r)); gl_FragColor = vec4(c, a * smoothstep(0.1, 0.4, r)); }`,
+      fragmentShader: `varying vec2 vAt; void main() { float r = length(vAt); float a = 0.09 + 0.05 * pow(0.5 + 0.5 * sin(atan(vAt.y, vAt.x) * 3.0), 3.0);
+        vec3 c = mix(vec3(0.05), vec3(0.75, 0.55, 0.10), smoothstep(1.36, 1.40, r) * 0.45); gl_FragColor = vec4(c, a * smoothstep(0.1, 0.4, r)); }`,
     });
     const make = (type: AircraftType) => {
       const m = this.models[type];
@@ -292,8 +307,8 @@ export class BattleView {
     for (const s of world.ships) {
       // Carriers let a wisp of steam trail back from the bow, so that pilots can see when the wind is down the deck.
       if (s.spec.flightDeck && s.health > 0 && s.spec.flightDeck.halfLength)
-        for (let i = 0; i < 2; i++)
-          this.particles.puff(world.time - i * 0.1, { position: fromShip(s, v3(-1.5, s.spec.flightDeck.height + 0.15, -115)), velocity: { ...s.velocity }, life: 3.4, size: [0.12, 1.1], shade: 0.95, opacity: 0.3, drag: 4, rise: 0.1 });
+        for (let i = 0; i < 5; i++)
+          this.particles.puff(world.time - i * 0.04, { position: fromShip(s, v3(-1.5, s.spec.flightDeck.height + 0.15, -115)), velocity: { ...s.velocity }, life: 3, size: [0.1, 0.9], shade: 0.95, opacity: 0.22, drag: 5, rise: 0.1 });
       const sunkFor = world.time - s.sunkAt;
       if (s.health > 0.92 || sunkFor > 70) continue;
       const damage = 1 - s.health, big = s.type === 'carrier' ? 1 : 0.55;

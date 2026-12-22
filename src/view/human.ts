@@ -20,6 +20,10 @@ export class HumanPilot implements Controller {
   private hook = false;
   private stopped = 0;
 
+  private readonly startDown: boolean;
+  /** `landing`: begin on approach, with gear, flaps and hook already down. */
+  constructor(landing = false) { this.startDown = this.hook = landing; }
+
   look(dx: number, dy: number, sensitivity = 0.0016): void {
     const right = normalize(cross(this.aim, v3(0, 1, 0)));
     const up = cross(right, this.aim);
@@ -43,7 +47,7 @@ export class HumanPilot implements Controller {
     if (!this.started) {
       this.aim = normalize({ ...self.forward, y: onDeck ? 0.04 : self.forward.y });
       this.throttle = onDeck ? 0 : self.throttle;
-      this.down = onDeck;
+      this.down = onDeck || this.startDown;
       this.started = true;
     }
     this.latest = obs;

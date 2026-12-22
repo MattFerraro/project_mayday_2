@@ -24,8 +24,8 @@ export function carrierOperations(seed: number, pilot: Pilot, type: AircraftType
   const ships: ShipEntry[] = [{ team: 'blue', type: 'carrier', position: v3(), heading }];
   for (const [x, z] of [[-900, -500], [900, -500], [-1000, 700], [1000, 700]]) ships.push({ team: 'blue', type: 'destroyer', position: at(x, 0, z), heading });
   const entries: Entry[] = deckSpots(count).map((spot, i) => ({
-    team: 'blue', type, pilot: pilot.name, create: pilot.create, heading, speed: 70,
-    ...(start === 'deck' ? { position: v3(), deck: { ship: 0, ...spot } } : { position: at(-2 - i * 350, 125 + i * 50, 1900 + i * 900) }),
+    team: 'blue', type, pilot: pilot.name, create: pilot.create, heading, speed: 58,
+    ...(start === 'deck' ? { position: v3(), deck: { ship: 0, ...spot } } : { position: at(-2 - i * 350, 118 + i * 50, 1420 + i * 900), landing: true }),
   }));
   return { seed, entries, ships, wind, captains, timeLimit: 1200, practice: true };
 }
