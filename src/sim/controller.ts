@@ -4,6 +4,13 @@ import type { ShipSpec, ShipType } from './ships.ts';
 
 export type Team = 'red' | 'blue';
 
+/** From headquarters rather than from an aircraft. */
+export const HQ = -1;
+/** A radio message. The body can be any small JSON value: what it means is up to whoever wrote the pilots and staff. */
+export interface RadioMessage { from: number; time: number; body: unknown }
+export interface Transmission { /** An aircraft id, HQ, or everyone on the team. */ to: number | 'all'; body: unknown }
+export const RADIO = { /** Characters of JSON. */ limit: 900, delay: 2, /** Least time between messages from one aircraft. */ interval: 2 };
+
 /** What a controller returns. Omitted fields keep their previous value. */
 export interface Command {
   /** -1 push .. +1 pull */
@@ -27,6 +34,7 @@ export interface Command {
   stow?: boolean;
   /** While in the hangar and ready: come back up. Whoever is on the lift at the time gets hurt, so look first. */
   raise?: boolean;
+  radio?: Transmission;
 }
 
 /** Another aircraft that this one can currently see. */
@@ -43,7 +51,7 @@ export interface Contact {
   onDeck: number;
 }
 
-/** Ships are big and slow, so they can be seen from anywhere in the battle area. */
+/** Your own ships are always known. Enemy ships appear only when this aircraft can see them. */
 export interface ShipContact {
   id: number;
   team: Team;
@@ -56,6 +64,10 @@ export interface ShipContact {
   /** Compass heading, radians clockwise from north (-z). */
   heading: number;
   spec: ShipSpec;
+  /** Craters in the flight deck, in the ship's frame. */
+  holes: { x: number; z: number }[];
+  /** Anti-aircraft guns still working, and how many it was built with. */
+  guns: { working: number; total: number };
 }
 
 export interface SelfState {
@@ -82,6 +94,8 @@ export interface SelfState {
   throttle: number;
   rounds: number;
   bombs: number;
+  /** Seconds of flight left at cruising power. */
+  endurance: number;
   /** Condition of each component, 1 = undamaged, 0 = gone. */
   health: Record<Component, number>;
   burning: boolean;
@@ -105,7 +119,9 @@ export interface Observation {
   self: SelfState;
   /** The nearest visible aircraft (up to 12 friends and 20 enemies), nearest first. */
   contacts: Contact[];
-  /** All ships still afloat, nearest first. */
+  /** Messages received since the last call. */
+  radio: RadioMessage[];
+  /** Own ships, and any enemy ships in sight, nearest first. */
   ships: ShipContact[];
   /** Where the air is going, metres per second. */
   wind: Vec3;
@@ -128,3 +144,24 @@ export interface CaptainView {
 }
 /** Called once a second. Returns the ordered heading for each ship id; ships not mentioned keep their last order. */
 export type Captain = (view: CaptainView) => Record<number, number>;
+
+export interface OwnAircraft {
+  id: number; type: AircraftType; position: Vec3; velocity: Vec3; onDeck: number; below: boolean; ready: boolean;
+  gear: number; rounds: number; bombs: number; endurance: number; /** Worst component, 0..1. */ condition: number;
+}
+/** What a team's headquarters knows. Everything about the enemy comes by radio, radar or lookout. */
+export interface HeadquartersView {
+  time: number;
+  wind: Vec3;
+  /** Own ships afloat. */
+  ships: ShipContact[];
+  /** Enemy ships in sight of our own ships. */
+  sighted: ShipContact[];
+  aircraft: OwnAircraft[];
+  /** Enemy aircraft on radar: rough positions only, and nothing that flies low. */
+  radar: { x: number; z: number }[];
+  radio: RadioMessage[];
+}
+export interface HeadquartersCommand { /** Ordered heading by ship id. */ helm?: Record<number, number>; radio?: Transmission[] }
+/** Runs a team from its flagship. Called once a second. */
+export interface Headquarters { update(view: HeadquartersView): HeadquartersCommand }

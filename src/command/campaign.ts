@@ -1,0 +1,116 @@
+import { navalAviator } from '../bots/naval.ts';
+import type { Team } from '../sim/controller.ts';
+import { cos, sin } from '../sim/exact.ts';
+import { makeRng, v3 } from '../sim/math.ts';
+import { deckSpots } from '../sim/scenarios.ts';
+import type { ShipEntry } from '../sim/ships.ts';
+import type { AircraftType } from '../sim/specs.ts';
+import { type Entry, World } from '../sim/world.ts';
+import { type Admiral, type Decision, checkDecision } from './orders.ts';
+import { Staff } from './staff.ts';
+
+export interface Setup { seed: number; carriers: number; /** Per carrier. */ fighters: number; bombers: number; minutes: number }
+export const DEFAULT_SETUP: Omit<Setup, 'seed'> = { carriers: 2, fighters: 14, bombers: 22, minutes: 100 };
+export interface Briefing { /** Roughly where intelligence puts the enemy, compass degrees. */ bearing: number; fleet: string }
+/** One admiral's decision, as taken. With the setup, a list of these reproduces the battle exactly. */
+export interface LoggedDecision { time: number; team: Team; decision: Decision; replies: string[]; problems: string[] }
+export interface Recording { version: 1; setup: Setup; admirals: Record<Team, string>; decisions: LoggedDecision[]; result?: { winner: string; reason: string; time: number } }
+
+/** Everything about the battle comes from the seed: distance, direction, wind, how each fleet is steering and arranged. */
+export function campaignWorld(setup: Setup): { world: World; staff: Record<Team, Staff>; briefing: Record<Team, Briefing> } {
+  const random = makeRng(setup.seed * 31 + 5), DEG = Math.PI / 180;
+  const separation = 68000 + random() * 34000, axis = random() * 360, wind = random() * 360 * DEG, strength = 4 + random() * 5;
+  const staff = { red: new Staff(), blue: new Staff() }, ships: ShipEntry[] = [], entries: Entry[] = [], briefing = {} as Record<Team, Briefing>;
+  for (const team of ['blue', 'red'] as const) {
+    const side = team === 'blue' ? 0 : 180, toEnemy = axis + side + 180;
+    const cx = sin((axis + side) * DEG) * separation / 2, cz = -cos((axis + side) * DEG) * separation / 2;
+    const course = random() * 360 * DEG, first = ships.length;
+    const place = (right: number, back: number) => v3(cx + cos(course) * right - sin(course) * back, 0, cz + sin(course) * right + cos(course) * back);
+    for (let i = 0; i < setup.carriers; i++) ships.push({ team, type: 'carrier', position: place((i - (setup.carriers - 1) / 2) * 2600, (i % 2) * 500), heading: course });
+    const screen = 2 + setup.carriers * 3, turn = random() * 360;
+    for (let i = 0; i < screen; i++) {
+      const a = (turn + (360 * i) / screen) * DEG, wide = 1500 + (setup.carriers - 1) * 1300;
+      ships.push({ team, type: 'destroyer', position: place(sin(a) * wide, -cos(a) * 1700), heading: course });
+    }
+    for (let c = 0; c < setup.carriers; c++) {
+      const spots = deckSpots(14), total = setup.fighters + setup.bombers;
+      for (let i = 0; i < total; i++) {
+        // Spotted on deck, front first: patrol fighters, then scouts and the first of the strike. Everyone else is below.
+        const fighter = i < 4 || i >= 4 + setup.bombers, type: AircraftType = fighter ? 'wildcat' : 'dauntless';
+        entries.push({ team, type, pilot: 'naval', create: navalAviator, position: v3(), heading: 0, speed: 0, deck: { ship: first + c, ...(spots[i] ?? { x: 0, z: 0, below: true }) } });
+      }
+    }
+    briefing[team] = {
+      bearing: Math.round((((toEnemy + (random() - 0.5) * 70) % 360) + 360) % 360),
+      fleet: `${setup.carriers} carriers, ${screen} destroyers, ${setup.fighters * setup.carriers} fighters and ${setup.bombers * setup.carriers} dive bombers`,
+    };
+  }
+  const world = new World({
+    seed: setup.seed, ships, entries, wind: v3(-sin(wind) * strength, 0, cos(wind) * strength), headquarters: staff,
+    timeLimit: setup.minutes * 60, arenaRadius: 250000, turnaround: 300,
+  });
+  return { world, staff, briefing };
+}
+
+/** Runs a battle, stopping the clock whenever an admiral has to think. */
+export class Campaign {
+  readonly recording: Recording;
+  readonly world: World;
+  readonly staff: Record<Team, Staff>;
+  private readonly admirals: Record<Team, Admiral>;
+  private readonly lastAsked: Record<Team, number> = { red: -999, blue: -999 };
+  /** Shortest time between two questions to the same admiral, seconds. */
+  private readonly patience = 60;
+
+  constructor(setup: Setup, make: Record<Team, (b: Briefing) => Admiral>) {
+    const { world, staff, briefing } = campaignWorld(setup);
+    this.world = world;
+    this.staff = staff;
+    this.admirals = { red: make.red(briefing.red), blue: make.blue(briefing.blue) };
+    this.recording = { version: 1, setup, admirals: { red: this.admirals.red.name, blue: this.admirals.blue.name }, decisions: [] };
+  }
+
+  private due(team: Team): boolean {
+    const s = this.staff[team], t = this.world.time;
+    return this.world.ships.some((x) => x.team === team && x.type === 'carrier' && x.health > 0) && t - this.lastAsked[team] >= (t < 5 ? 0 : this.patience) && (s.urgent.length > 0 || t >= s.wakeAt);
+  }
+
+  /** Advance one tick, asking admirals first if they are due. Both decide from the same moment, at the same time. */
+  async step(onDecision?: (d: LoggedDecision) => void): Promise<void> {
+    const w = this.world;
+    if (w.tick % 120 === 1) {
+      const teams = (['blue', 'red'] as const).filter((t) => this.due(t));
+      if (teams.length) {
+        const answers = await Promise.all(teams.map((t) => this.admirals[t].decide(this.staff[t].report())));
+        teams.forEach((team, i) => {
+          const { decision, problems } = checkDecision(answers[i]);
+          this.lastAsked[team] = w.time;
+          const logged = { time: w.time, team, decision, replies: this.staff[team].carryOut(decision), problems };
+          this.recording.decisions.push(logged);
+          onDecision?.(logged);
+        });
+      }
+    }
+    w.step();
+    if (w.result) this.recording.result = w.result;
+  }
+}
+
+/** Plays a recording back: the same setup, with each decision given at the moment it was taken. */
+export class Replay {
+  readonly world: World;
+  readonly staff: Record<Team, Staff>;
+  private next = 0;
+  private readonly recording: Recording;
+  constructor(recording: Recording) { this.recording = recording; ({ world: this.world, staff: this.staff } = campaignWorld(recording.setup)); }
+  /** Call before every world step. Returns decisions taken at this moment. */
+  before(): LoggedDecision[] {
+    const now: LoggedDecision[] = [], list = this.recording.decisions;
+    while (list[this.next] && list[this.next].time <= this.world.time + 1e-6) {
+      const d = list[this.next++];
+      this.staff[d.team].carryOut(d.decision);
+      now.push(d);
+    }
+    return now;
+  }
+}

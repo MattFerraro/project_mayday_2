@@ -1,7 +1,7 @@
 import { cos, sin } from './exact.ts';
 import type { FlightState } from './flight.ts';
 import { type Vec3, add, addScaled, clamp, cross, dot, length, normalize, rotate, scale, sub, unrotate, v3 } from './math.ts';
-import type { Ship } from './ships.ts';
+import { HOLE_RADIUS, type Ship } from './ships.ts';
 import type { AircraftSpec } from './specs.ts';
 
 /*
@@ -67,6 +67,7 @@ export function touchDeck(a: FlightState, spec: AircraftSpec, s: Ship, brakes: b
     const arm = rotate(a.rotation, p), local = toShip(s, add(a.position, arm));
     const depth = deck.height - local.y;
     if (!overDeck(deck, local) || depth <= 0 || depth > 1.6) return;
+    if (s.holes.some((h) => (h.x - local.x) * (h.x - local.x) + (h.z - local.z) * (h.z - local.z) < HOLE_RADIUS * HOLE_RADIUS)) { result.crash = 'ran into a bomb crater'; return; }
     const slide = sub(add(a.velocity, rotate(a.rotation, cross(a.omega, p))), shipPointVelocity(s, local, dt));
     const sinking = -dot(slide, up);
     if (!isTail && sinking > 6.5) result.crash = 'hit the deck too hard';

@@ -48,7 +48,7 @@ export type ShipType = keyof typeof SHIPS;
 
 export interface ShipEntry { team: Team; type: ShipType; position: Vec3; heading: number; /** Degrees per second. */ turnRate?: number }
 
-interface Mount { offset: Vec3; heavy: boolean; ready: number; error: Vec3; reaimAt: number }
+export interface Mount { /** 1 intact .. 0 destroyed. */ health: number; offset: Vec3; heavy: boolean; ready: number; error: Vec3; reaimAt: number }
 export interface Ship {
   id: number;
   team: Team;
@@ -65,6 +65,8 @@ export interface Ship {
   velocity: Vec3;
   health: number;
   sunkAt: number;
+  /** Bomb craters in the flight deck, in the ship's frame, until they are planked over. */
+  holes: { x: number; z: number; until: number }[];
   mounts: Mount[];
 }
 /** Ship ids start here so they never clash with aircraft ids. */
@@ -72,12 +74,12 @@ export const SHIP_ID = 10000;
 
 export function createShip(e: ShipEntry, index: number, random: () => number): Ship {
   const spec: ShipSpec = SHIPS[e.type];
-  const mount = (offset: Vec3, heavy: boolean): Mount => ({ offset, heavy, ready: random() * 2, error: v3(), reaimAt: 0 });
+  const mount = (offset: Vec3, heavy: boolean): Mount => ({ health: 1, offset, heavy, ready: random() * 2, error: v3(), reaimAt: 0 });
   const rotation = attitude(e.heading);
   const ship: Ship = {
     id: SHIP_ID + index, team: e.team, type: e.type, spec, position: { ...e.position, y: 0 }, heading: e.heading,
     helm: null, yawRate: ((e.turnRate ?? 0) * Math.PI) / 180, rotation, before: { position: { ...e.position, y: 0 }, rotation }, velocity: scale(rotate(rotation, v3(0, 0, -1)), spec.speed),
-    health: 1, sunkAt: Infinity,
+    health: 1, sunkAt: Infinity, holes: [],
     mounts: [...spec.lightGuns.map((g) => mount(g, false)), ...spec.heavyGuns.map((g) => mount(g, true))],
   };
   // Settle into the swell before anything stands on the deck, or it would jump on the first tick.
@@ -120,6 +122,9 @@ export function insideShip(s: Ship, p: Vec3, margin = 0): boolean {
   return l.y <= s.spec.deck + margin && Math.abs(l.z) <= s.spec.length / 2 + margin && Math.abs(l.x) <= (s.spec.beam / 2) * taper + margin;
 }
 
+export const HOLE_RADIUS = 3.5;
+/** Time for a damage control party to plank over a crater. */
+export const REPAIR_TIME = 300;
 export const LIGHT_GUN = { range: 1700, roundsPerSecond: 5, muzzleSpeed: 850, damage: 1.1, aimError: 0.011 };
 export const HEAVY_GUN = { minRange: 700, range: 6000, reload: 3.6, shellSpeed: 640, burstRadius: 24 };
 
@@ -131,7 +136,7 @@ export interface GunneryActions {
 
 /** Every gun mount picks its own target, leads it imperfectly and fires. */
 export function fireGuns(s: Ship, targets: Target[], time: number, random: () => number, act: GunneryActions): void {
-  if (s.health <= 0 || !s.mounts.some((m) => time >= m.ready)) return;
+  if (s.health <= 0 || !s.mounts.some((m) => time >= m.ready && m.health > 0)) return;
   const near = targets.filter((t) => distance(t.position, s.position) < HEAVY_GUN.range + 200);
   if (near.length === 0) {
     for (const m of s.mounts) m.ready = Math.max(m.ready, time + 0.25);
@@ -139,7 +144,7 @@ export function fireGuns(s: Ship, targets: Target[], time: number, random: () =>
   }
   const noise = () => random() + random() + random() - 1.5;
   for (const m of s.mounts) {
-    if (time < m.ready) continue;
+    if (time < m.ready || m.health <= 0) continue;
     // Damaged ships fire more slowly.
     m.ready = time + ((m.heavy ? HEAVY_GUN.reload * (0.8 + 0.4 * random()) : 1 / LIGHT_GUN.roundsPerSecond) / (0.4 + 0.6 * s.health));
     const origin = add(s.position, rotate(s.rotation, m.offset));

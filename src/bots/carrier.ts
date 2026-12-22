@@ -55,21 +55,22 @@ type Phase = 'spotted' | 'rolling' | 'climbing' | 'mission' | 'returning' | 'gro
 const CENTRE = -2; // a little to port, away from the island
 const SLOPE = 0.075;
 
-class CarrierPilot implements Controller {
+export class CarrierPilot implements Controller {
   intent: Intent = { mode: 'spotted', direction: v3() };
-  private phase: Phase = 'mission';
-  private mission: Controller;
+  phase: Phase = 'mission';
+  protected mission: Controller;
   private readonly renew: () => Controller;
-  private readonly id: number;
+  protected readonly id: number;
   private armed = false;
   private stillFor = 0;
+  private lift = 0;
   private deckHeading = 0;
 
   constructor(renew: () => Controller, id: number) { this.renew = renew; this.mission = renew(); this.id = id; }
 
   update(obs: Observation): Command {
     const { self } = obs;
-    const home = obs.ships.find((s) => s.team === self.team && s.id === self.onDeck) ?? obs.ships.find((s) => s.team === self.team && s.spec.flightDeck);
+    const home = this.chooseHome(obs);
     if (self.bombs > 0) this.armed = true;
     if (!home) { this.phase = 'mission'; return this.fight(obs); }
     const frame = deckFrame(home, obs.wind);
@@ -78,7 +79,7 @@ class CarrierPilot implements Controller {
       this.armed = false;
       // Take turns: everyone below sees the same empty lift, and it only holds one aircraft.
       const myTurn = Math.floor(obs.time) % 24 === this.id % 24;
-      return { raise: self.ready && myTurn && this.liftClear(obs, home, frame) };
+      return { raise: self.ready && (this.told(obs) ?? myTurn) && this.liftClear(obs, home, frame) };
     }
     if (self.onDeck >= 0 && this.phase === 'mission') this.phase = 'spotted';
     this.intent = { mode: this.phase, direction: self.forward };
@@ -94,19 +95,27 @@ class CarrierPilot implements Controller {
       case 'stopping': return this.stop(obs, home, frame, at, going);
       case 'taxiing': return this.taxi(obs, home, frame, at, going);
       default:
-        if (this.wantsHome(self)) { this.phase = 'returning'; return this.join(obs, home, frame, at); }
+        if (this.wantsHome(self, obs)) { this.phase = 'returning'; return this.join(obs, home, frame, at); }
         return this.fight(obs);
     }
   }
 
-  private fight(obs: Observation): Command {
+  /** The deck it is on, or else the nearest friendly one fit to land on. */
+  protected chooseHome(obs: Observation): ShipContact | undefined {
+    const decks = obs.ships.filter((s) => s.team === obs.self.team && s.spec.flightDeck);
+    return decks.find((s) => s.id === obs.self.onDeck) ?? decks.find((s) => !s.holes.length) ?? decks[0];
+  }
+  /** Has someone told this aircraft to go? Undefined when pilots decide for themselves. */
+  protected told(_obs: Observation): boolean | undefined { return undefined; }
+
+  protected fight(obs: Observation): Command {
     const command = this.mission.update(obs);
     const intent = (this.mission as { intent?: Intent }).intent;
     if (intent) this.intent = intent;
     return { gear: false, flaps: 0, hook: false, ...command };
   }
   /** Out of ammunition, bomb gone, or badly damaged. Replaceable, for pilots with other reasons to land. */
-  wantsHome(self: SelfState): boolean {
+  wantsHome(self: SelfState, _obs?: Observation): boolean {
     const full = self.spec.guns.positions.length * self.spec.guns.roundsPerGun, h = self.health;
     const worst = Math.min(h.engine, h.controls, h.leftWing, h.rightWing, h.tail);
     return self.rounds < full * 0.08 || (this.armed && self.bombs === 0) || worst < 0.4;
@@ -122,7 +131,8 @@ class CarrierPilot implements Controller {
   }
   private liftClear(obs: Observation, home: ShipContact, frame: DeckFrame): boolean {
     const deck = home.spec.flightDeck!, lift = deck.elevators[deck.launchElevator];
-    return !this.someoneLanding(obs, home, frame, 900) && !this.neighbours(obs, home, frame).some((n) => n.onDeck && n.at.z > lift.z - 20);
+    return !this.someoneLanding(obs, home, frame, 900) && !this.neighbours(obs, home, frame).some((n) =>
+      n.onDeck && n.at.z > lift.z - 20 && (n.at.z < lift.z + 14 || Math.abs(n.going.z) > 1));
   }
 
   private waitToLaunch(obs: Observation, home: ShipContact, frame: DeckFrame, at: Vec3): Command {
@@ -133,8 +143,12 @@ class CarrierPilot implements Controller {
     const windRight = turning < 0.006 && Math.abs(frame.crosswind) < 4 && takeoffRun(self, frame.headwind) * 1.1 < room;
     const blocked = this.neighbours(obs, home, frame).some((n) =>
       (n.onDeck && n.at.z < at.z + 1 && n.contact.id !== self.id) || (!n.onDeck && n.at.z < at.z && n.at.z > -210 && Math.abs(n.at.x) < 40 && n.at.y < 60));
-    if (windRight && !blocked && !this.someoneLanding(obs, home, frame, 550)) this.phase = 'rolling';
+    if (this.told(obs) !== false && windRight && !blocked && !this.craterAhead(home, at) && !this.someoneLanding(obs, home, frame, 550)) this.phase = 'rolling';
     return { throttle: 0, brakes: true, gear: true, flaps: 1, hook: false, pitch: 0, roll: 0, yaw: 0, fire: false };
+  }
+
+  private craterAhead(home: ShipContact, at: Vec3): boolean {
+    return home.holes.some((h) => h.z < at.z + 4 && Math.abs(h.x - at.x) < 7);
   }
 
   /** Keep straight on deck with rudder and tail wheel, heading gently for a line down the deck. */
@@ -172,15 +186,17 @@ class CarrierPilot implements Controller {
     const near = hypot(at.x, at.z) < 3500;
     const aligned = dot(normalize(v3(self.velocity.x, 0, self.velocity.z)), frame.forward) > 0.8;
     const ahead = this.neighbours(obs, home, frame).filter((n) => !n.onDeck && n.at.z > -150 && n.at.z < at.z + 50 && Math.abs(n.at.x) < 220 && n.at.y < 170);
-    const clear = !ahead.some((n) => at.z - n.at.z < 1100);
+    const clear = !ahead.some((n) => at.z - n.at.z < 720) && !home.holes.some((h) => Math.abs(h.x - CENTRE) < 8);
     if (clear && aligned && at.z > 900 && at.z < 2600 && Math.abs(at.x - CENTRE) < 200 && self.altitude < 230) this.phase = 'groove';
 
-    let point: Vec3, height = 135;
+    const far = hypot(at.x, at.z) > 6000;
+    let point: Vec3, height = far ? 1100 : 135;
     if (!clear && at.z > 500) {
       // Hold: circle to port of the ship's wake, stacked so that two holding aircraft do not meet.
       const c = v3(-1300, 0, 1900), out = normalize(v3(at.x - c.x, 0, at.z - c.z));
-      point = add(add(c, scale(out, 550)), v3(-out.z * 500, 0, out.x * 500));
-      height = 220 + (this.id % 6) * 45;
+      const wide = 520 + (this.id % 3) * 130;
+      point = add(add(c, scale(out, wide)), v3(-out.z * 500, 0, out.x * 500));
+      height = 220 + (this.id % 14) * 42;
     } else if (at.z < 1700 && !(aligned && at.z > 900 && Math.abs(at.x) < 300)) point = v3(-1100, 0, Math.min(at.z + 900, 2500));
     else if (Math.abs(at.x) > 300) point = v3(CENTRE, 0, Math.min(at.z + 300, 2300));
     else point = v3(CENTRE, 0, at.z - 700);
@@ -230,7 +246,7 @@ class CarrierPilot implements Controller {
     const base = { gear: true, flaps: 1, fire: false, roll: clamp(self.right.y * 2.5, -1, 1), yaw: this.track(self, home, at, CENTRE) };
     if (self.hooked) {
       this.stillFor = Math.abs(going.z) < 1 ? this.stillFor + obs.dt : 0;
-      if (this.stillFor > 1) { this.phase = 'taxiing'; this.stillFor = 0; }
+      if (this.stillFor > 0.6) { this.phase = 'taxiing'; this.stillFor = 0; }
       return { ...base, throttle: 0, pitch: 0.5, hook: true, brakes: false };
     }
     const last = deck.wires[deck.wires.length - 1];
@@ -246,11 +262,14 @@ class CarrierPilot implements Controller {
 
   /** Roll forward to the bow lift and go below. */
   private taxi(obs: Observation, home: ShipContact, frame: DeckFrame, at: Vec3, going: Vec3): Command {
-    const { self } = obs, lift = home.spec.flightDeck!.elevators[0];
+    const { self } = obs, lifts = home.spec.flightDeck!.elevators;
+    // The nearest lift ahead clears the landing area soonest.
+    const lift = lifts[1].z < at.z - 6 || (this.lift === 1 && at.z > lifts[1].z - 3.5) ? lifts[1] : lifts[0];
+    this.lift = lifts.indexOf(lift);
     const togo = at.z - lift.z, speed = -going.z;
     const queue = this.neighbours(obs, home, frame).filter((n) => n.onDeck && n.at.z < at.z).reduce((d, n) => Math.min(d, at.z - n.at.z - 16), Infinity);
     const room = Math.min(togo, queue), arrived = Math.abs(togo) < 3.5;
-    const wanted = arrived ? 0 : clamp(room * 0.35, -0.5, 7);
+    const wanted = arrived ? 0 : clamp(room * 0.4, -0.5, 11);
     const hold = arrived || room < 1 || speed > wanted + 1.5;
     if (togo < -4) { this.phase = 'spotted'; }
     return {
