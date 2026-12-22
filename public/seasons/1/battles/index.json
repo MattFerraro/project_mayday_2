@@ -1,0 +1,50 @@
+[
+ {
+  "id": "21-opus-vs-sonnet",
+  "blue": "Opus 5.6",
+  "red": "Sonnet 5.6",
+  "seed": 21,
+  "minutes": 76,
+  "season": 1
+ },
+ {
+  "id": "21-sonnet-vs-opus",
+  "blue": "Sonnet 5.6",
+  "red": "Opus 5.6",
+  "seed": 21,
+  "minutes": 100,
+  "season": 1
+ },
+ {
+  "id": "22-opus-vs-sonnet",
+  "blue": "Opus 5.6",
+  "red": "Sonnet 5.6",
+  "seed": 22,
+  "minutes": 70,
+  "season": 1
+ },
+ {
+  "id": "22-sonnet-vs-opus",
+  "blue": "Sonnet 5.6",
+  "red": "Opus 5.6",
+  "seed": 22,
+  "minutes": 45,
+  "season": 1
+ },
+ {
+  "id": "23-opus-vs-sonnet",
+  "blue": "Opus 5.6",
+  "red": "Sonnet 5.6",
+  "seed": 23,
+  "minutes": 52,
+  "season": 1
+ },
+ {
+  "id": "23-sonnet-vs-opus",
+  "blue": "Sonnet 5.6",
+  "red": "Opus 5.6",
+  "seed": 23,
+  "minutes": 100,
+  "season": 1
+ }
+]

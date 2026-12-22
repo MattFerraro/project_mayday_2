@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mayday</title>
+<link rel="icon" href="data:,">
+  <script type="module" crossorigin src="/seasons/1/assets/index-DJ-Geo7y.js"></script>
+  <link rel="stylesheet" crossorigin href="/seasons/1/assets/index-CuSh4i_K.css">
+</head>
+<body>
+<canvas id="scene"></canvas>
+<canvas id="hud"></canvas>
+<div id="score" hidden><span id="blue"></span><time id="clock"></time><span id="red"></span></div>
+<ol id="feed" aria-live="polite"></ol>
+<p id="watching"></p>
+<section id="fleet" hidden aria-label="Fleet battle">
+  <canvas></canvas>
+  <article class="blue"><h3><span data-name="blue"></span> <time data-time="blue"></time></h3><p data-note="blue"></p></article>
+  <article class="red"><h3><span data-name="red"></span> <time data-time="red"></time></h3><p data-note="red"></p></article>
+</section>
+<main id="menu">
+  <h1>Mayday</h1>
+  <form id="setup">
+    <fieldset class="modes">
+      <legend>What to do</legend>
+      <label><input type="radio" name="mode" value="duel" checked><b>Duel</b><i>You against the baseline pilot</i></label>
+      <label><input type="radio" name="mode" value="squadron"><b>Squadron</b><i>You lead 8 fighters against 8</i></label>
+      <label><input type="radio" name="mode" value="strike"><b>Carrier strike</b><i>You fly a dive bomber at the enemy fleet</i></label>
+      <label><input type="radio" name="mode" value="launch"><b>Take off</b><i>First in line on a crowded carrier deck</i></label>
+      <label><input type="radio" name="mode" value="landing"><b>Landing</b><i>On approach with the hook down, 1,400 m to go</i></label>
+      <label><input type="radio" name="mode" value="deck"><b>Flight deck</b><i>Watch 14 aircraft launch, land and rearm</i></label>
+      <label><input type="radio" name="mode" value="fleet"><b>Admirals</b><i>AI admirals search, launch and strike across 80 km of ocean</i></label>
+      <label><input type="radio" name="mode" value="watch"><b>Big brawl</b><i>120 aircraft already in the air</i></label>
+    </fieldset>
+    <div class="row">
+      <label>Your aircraft <select name="type"><option value="wildcat">Wildcat</option><option value="zero">Zero</option><option value="dauntless">Dauntless</option></select></label>
+      <label>Battle number <input name="seed" type="number" min="1" value="1"></label>
+      <button type="submit">Take off</button>
+    </div>
+    <p class="stick"><span id="stick"></span> <button type="button" id="setup-stick">Set up joystick</button></p>
+  </form>
+  <nav id="battles" aria-label="Recorded battles"><h2>Watch a recorded battle</h2></nav>
+  <dl>
+    <div><dt>Mouse</dt><dd>aim; the aircraft follows</dd></div>
+    <div><dt>Click</dt><dd>fire</dd></div>
+    <div><dt>Shift / Z</dt><dd>throttle up / down</dd></div>
+    <div><dt>A D W S Q E</dt><dd>roll, pitch, rudder</dd></div>
+    <div><dt>L</dt><dd>gear, flaps and hook</dd></div>
+    <div><dt>G</dt><dd>drop bomb; on deck, use the lift</dd></div>
+    <div><dt>B</dt><dd>brakes</dd></div>
+    <div><dt>V</dt><dd>change view</dd></div>
+    <div><dt>C</dt><dd>hold to look behind</dd></div>
+    <div><dt>[ ]</dt><dd>watch another aircraft</dd></div>
+    <div><dt>0, 1 to 5</dt><dd>automatic or fixed speed when watching</dd></div>
+    <div><dt>N</dt><dd>large chart</dd></div>
+    <div><dt>P, H, M</dt><dd>pause, hide display, mute</dd></div>
+  </dl>
+</main>
+<section id="joystick" hidden aria-label="Joystick setup">
+  <div>
+    <p data-show="name"></p>
+    <h2 data-show="ask" aria-live="polite"></h2>
+    <p data-show="progress"></p>
+    <p data-show="result"></p>
+    <p class="row"><button type="button" data-do="skip" hidden>Skip</button><button type="button" data-do="again">Start over</button><button type="button" data-do="close">Done</button></p>
+  </div>
+  <canvas></canvas>
+</section>
+</body>
+</html>

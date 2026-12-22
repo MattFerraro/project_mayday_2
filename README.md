@@ -63,3 +63,10 @@ given rather than `Math.random`, or the match will not replay.
 
 A sandbox for model-written controllers, tournaments, live LLM pilots, radio and generals, saved recordings of
 human-flown matches, torpedoes, humans as admirals. Clouds are scenery only: pilots can see through them.
+
+## Links
+
+`/?battle=22-sonnet-vs-opus` plays a recorded battle and `&t=30` starts it at minute 30. `/?mode=watch&seed=7` opens any
+other mode. Recordings only replay on the engine that made them, so each time a change alters battles the viewer is
+frozen first: `npx vite build --base=/seasons/N/`, copied to `public/seasons/N`, then `SEASON` in
+`src/command/campaign.ts` goes up. Links to old battles are sent to their own season's viewer.

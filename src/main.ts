@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { PILOTS } from './bots/pilots.ts';
 import { baselineCaptain } from './bots/carrier.ts';
-import type { Recording } from './command/campaign.ts';
+import { type Recording, SEASON } from './command/campaign.ts';
 import { fromShip } from './sim/deck.ts';
 import type { Team } from './sim/controller.ts';
 import { battle, carrierOperations } from './sim/scenarios.ts';
@@ -64,7 +64,7 @@ let smoothForward = new THREE.Vector3(0, 0, -1);
 
 let mode = 'skirmish', show: FleetShow | null = null;
 const recordings = new Map<string, Recording>();
-let battleName = '';
+let battleName = '', skipTo = 0;
 function begin(chosen: string, seed: number, type: AircraftType): void {
   const bot = { name: 'baseline', create: PILOTS.baseline };
   human = null;
@@ -279,6 +279,15 @@ function pollJoystick(now: number): void {
 
 function render(dt: number): void {
   const running = playing && !paused;
+  if (skipTo && playing) {
+    // Work through to the minute the link asks for, a slice at a time, so the page stays alive.
+    const until = performance.now() + 30;
+    while (world.time < skipTo && !world.result && performance.now() < until) { show?.before(); view.beforeTick(world); world.step(); }
+    $('watching').textContent = `Fast-forwarding: minute ${Math.floor(world.time / 60)} of ${Math.floor(skipTo / 60)}`;
+    if (world.time < skipTo && !world.result) { show?.draw(focus); return; }
+    skipTo = 0;
+    pickFocus(0);
+  }
   if (running) {
     if (show && !world.result) speed = show.speed();
     carry += dt * speed;
@@ -318,15 +327,20 @@ function changeView(): void {
 
 function start(): void {
   const data = new FormData(form);
-  battleName = String(data.get('battle') ?? '');
+  battleName = '';
+  skipTo = 0;
   begin(String(data.get('mode')), Number(data.get('seed')) || 1, String(data.get('type')) as AircraftType);
   menu.hidden = true;
   $('score').hidden = false;
+  history.replaceState(null, '', `?mode=${mode}&seed=${Number(data.get('seed')) || 1}&type=${data.get('type')}`);
   sound.start();
   // The browser may refuse pointer lock (for example right after Escape); a click on the scene retries.
   if (human) void Promise.resolve(canvas.requestPointerLock()).catch(() => {});
 }
 function showMenu(): void {
+  history.replaceState(null, '', location.pathname);
+  battleName = '';
+  skipTo = 0;
   document.exitPointerLock();
   menu.hidden = false;
   $('score').hidden = true;
@@ -334,19 +348,36 @@ function showMenu(): void {
   begin('skirmish', 3, 'wildcat');
 }
 
-form.addEventListener('change', () => $('pick-battle').classList.toggle('on', new FormData(form).get('mode') === 'fleet'));
-/** Recorded battles published with the game. */
-async function loadBattles(): Promise<void> {
-  const list = (await (await fetch('/battles/index.json')).json()) as { file: string; title: string }[];
-  const select = form.elements.namedItem('battle') as HTMLSelectElement;
-  for (const { file, title } of list) {
-    recordings.set(file, (await (await fetch(`/battles/${file}`)).json()) as Recording);
-    select.add(new Option(title, file));
+interface Published { id: string; blue: string; red: string; seed: number; minutes: number; season: number }
+/** Recorded battles published with the game, each with its own link: /?battle=<id>, optionally &t=<minute>. */
+async function loadBattles(): Promise<Published[]> {
+  const list = (await (await fetch(`${import.meta.env.BASE_URL}battles/index.json`)).json()) as Published[];
+  for (const b of list) {
+    const link = document.createElement('a'), length = document.createElement('span');
+    link.href = `/?battle=${b.id}`;
+    link.textContent = `${b.blue} (blue) against ${b.red} (red), battle ${b.seed}`;
+    length.textContent = `${b.minutes} min`;
+    link.append(length);
+    $('battles').append(link);
   }
-  if (list.length) select.value = list[0].file;
+  return list;
 }
-const battlesReady = loadBattles().catch((error) => console.error('No recorded battles:', error));
+const published = loadBattles().catch((error) => { console.error('No recorded battles:', error); return [] as Published[]; });
 
+/** Open a battle by its link. Battles from an earlier season play in that season's frozen viewer. */
+async function openBattle(id: string, minute: number): Promise<boolean> {
+  const battle = (await published).find((b) => b.id === id);
+  if (!battle) return false;
+  if (battle.season !== SEASON) { location.replace(`/seasons/${battle.season}/index.html${location.search}`); return true; }
+  recordings.set(id, (await (await fetch(`${import.meta.env.BASE_URL}battles/${id}.json`)).json()) as Recording);
+  battleName = id;
+  document.title = `${battle.blue} against ${battle.red}, battle ${battle.seed}`;
+  begin('fleet', battle.seed, 'wildcat');
+  menu.hidden = true;
+  $('score').hidden = false;
+  skipTo = minute * 60;
+  return true;
+}
 form.addEventListener('submit', (e) => { e.preventDefault(); start(); });
 canvas.addEventListener('mousedown', (e) => {
   // Capturing the mouse can be refused, so flying also works without it.
@@ -386,7 +417,7 @@ addEventListener('keydown', (e) => {
     if (show) { show.auto = n === 0; if (n) show.pace = [1, 3, 8, 20, 60][n - 1]; }
     else if (n) speed = [1, 2, 4, 8, 16][n - 1];
   } else if (e.code === 'KeyN') show?.toggleChart();
-  else if (e.code === 'Enter' && world.result) start();
+  else if (e.code === 'Enter' && world.result) { if (battleName) location.reload(); else start(); }
   else if (e.code === 'Escape') showMenu();
 });
 addEventListener('resize', () => {
@@ -396,10 +427,10 @@ addEventListener('resize', () => {
   pipeline.resize();
 });
 
-// A link can open straight into a battle: ?mode=watch&seed=7
-if (params.get('mode')) {
-  battleName = params.get('battle') ?? '';
-  if (battleName) await battlesReady;
+// Links open straight into a battle: /?battle=22-sonnet-vs-opus&t=30, or /?mode=watch&seed=7
+const wanted = params.get('battle')?.replace(/\.json$/, '');
+if (wanted && (await openBattle(wanted, Number(params.get('t')) || 0))) { /* playing */ }
+else if (params.get('mode')) {
   begin(params.get('mode')!, Number(params.get('seed')) || 1, (params.get('type') as AircraftType) || 'wildcat');
   menu.hidden = true;
   $('score').hidden = false;

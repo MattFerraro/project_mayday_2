@@ -51,4 +51,8 @@ dt { font-weight: 700; min-width: 104px; } dd { opacity: .85; }
 #fleet.large { inset: 62px 20px 90px; width: auto; grid-template-columns: 1fr 360px; grid-template-rows: auto 1fr; }
 #fleet.large canvas { grid-row: 1 / 3; height: calc(100vh - 170px); aspect-ratio: auto; background: rgba(8, 22, 38, .86); }
 #fleet.large article { align-self: start; background: rgba(8, 22, 38, .86); }
-#pick-battle:not(.on) { display: none; }
+#battles { max-width: 620px; margin-bottom: 26px; font-size: 18px; }
+#battles h2 { font-size: 20px; font-weight: 700; margin-bottom: 6px; }
+#battles a { display: grid; grid-template-columns: 1fr auto; gap: 16px; padding: 6px 14px; color: var(--ink); text-decoration: none; border-left: 3px solid rgba(243, 239, 226, .25); }
+#battles a:hover, #battles a:focus-visible { background: rgba(243, 239, 226, .12); border-color: var(--signal); }
+#battles a span { opacity: .75; }
