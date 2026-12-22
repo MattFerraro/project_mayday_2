@@ -212,5 +212,3 @@ export const drone: ControllerFactory = ({ id }) => ({
     return { ...steer(self, avoidSea(self, normalize(v3(sin(h), clamp((1500 - self.altitude) / 1000, -0.2, 0.2), -cos(h)))), { maxG: 3 }), throttle: 0.7 };
   },
 });
-
-export const PILOTS: Record<string, ControllerFactory> = { baseline, drone };

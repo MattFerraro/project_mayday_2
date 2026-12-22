@@ -98,13 +98,15 @@ export class Particles {
     this.group.add(mesh(this.puffs.geometry, new THREE.ShaderMaterial({
       ...blend, glslVersion: THREE.GLSL3, uniforms: shared,
       vertexShader: /* glsl */ `
-        in vec2 aTime; in vec3 aPosition, aVelocity; in vec4 aShape, aLook; uniform float uTime;
+        in vec2 aTime; in vec3 aPosition, aVelocity; in vec4 aShape, aLook; uniform float uTime; uniform vec3 uWind;
         out vec2 vAt; out float vAge; out vec4 vLook; out float vSeed; out vec3 vRight, vUp, vBack;
         void main() {
           float age = uTime - aTime.x; vAge = age / aTime.y; vLook = aLook; vSeed = fract(aTime.x * 7.31 + aPosition.x * 0.137 + aPosition.z * 0.291) * 40.0;
           if (age < 0.0 || vAge >= 1.0) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
           float drag = max(aShape.z, 0.01);
-          vec3 p = aPosition + aVelocity * (1.0 - exp(-drag * age)) / drag + vec3(-0.8, aShape.w, 0.3) * age;
+          vec3 p = aPosition + aVelocity * (1.0 - exp(-drag * age)) / drag
+            // Smoke is dragged along until it moves with the wind.
+            + uWind * (age - (1.0 - exp(-drag * age)) / drag) + vec3(0.0, aShape.w, 0.0) * age;
           float size = mix(aShape.x, aShape.y, 1.0 - exp(-vAge * 3.5));
           float spin = vSeed + age * (fract(vSeed) - 0.5) * 0.7; vec2 q = mat2(cos(spin), sin(spin), -sin(spin), cos(spin)) * position.xy;
           vRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]); vUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]); vBack = vec3(viewMatrix[0][2], viewMatrix[1][2], viewMatrix[2][2]);

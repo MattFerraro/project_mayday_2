@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { deckFrame, paddles } from '../bots/carrier.ts';
 import { leadPoint } from '../bots/baseline.ts';
 import { distance, v3 } from '../sim/math.ts';
 import { type Aircraft, type World, bombPosition } from '../sim/world.ts';
@@ -41,7 +42,8 @@ export class Hud {
     g.shadowBlur = 5;
     this.markers(world, camera, focus, human);
     if (human && focus.status === 'alive') this.sight(world, camera, focus, human);
-    this.instruments(focus, human);
+    this.instruments(world, focus, human);
+    if (human?.latest && focus.status !== 'falling') this.deckAdvice(focus, human);
     g.shadowBlur = 0;
   }
 
@@ -52,7 +54,7 @@ export class Hud {
     const crowded = world.aircraft.length > 60;
     let nearest: Aircraft | null = null, nearestRange = Infinity;
     for (const a of world.aircraft) {
-      if (a.id === focus.id || a.status !== 'alive' || (seen && !seen.has(a.id))) continue;
+      if (a.id === focus.id || a.status !== 'alive' || a.deck >= 0 || (seen && !seen.has(a.id))) continue;
       const range = distance(a.position, focus.position);
       if (a.team !== focus.team && range < nearestRange) { nearest = a; nearestRange = range; }
       const reach = camera.position.distanceTo(a.position as THREE.Vector3);
@@ -69,7 +71,7 @@ export class Hud {
       g.globalAlpha = 1;
     }
     for (const s of world.ships) {
-      if (s.health <= 0) continue;
+      if (s.health <= 0 || camera.position.distanceTo(s.position as THREE.Vector3) < 900) continue;
       const p = this.project(v3(s.position.x, s.spec.deck + 45, s.position.z), camera);
       if (!p.ahead) continue;
       const w = s.type === 'carrier' ? 54 : 26;
@@ -110,7 +112,7 @@ export class Hud {
     const aim = this.project({ x: camera.position.x + human.aim.x * 5000, y: camera.position.y + human.aim.y * 5000, z: camera.position.z + human.aim.z * 5000 }, camera);
     if (aim.ahead) { g.beginPath(); g.arc(aim.x, aim.y, 20, 0, 7); g.stroke(); }
 
-    const target = obs.contacts.find((c) => c.team !== focus.team && c.range < 900);
+    const target = obs.self.onDeck < 0 && obs.contacts.find((c) => c.team !== focus.team && c.range < 900);
     if (target) {
       const lead = this.project(leadPoint({ ...obs.self }, target, v3()), camera);
       if (lead.ahead) {
@@ -120,7 +122,7 @@ export class Hud {
         g.beginPath(); g.arc(lead.x, lead.y, 1.6, 0, 7); g.stroke();
       }
     }
-    if (focus.bombs > 0) {
+    if (focus.bombs > 0 && focus.deck < 0) {
       // Where a bomb released now would land.
       const vy = focus.velocity.y, fall = (vy + Math.sqrt(vy * vy + 19.62 * focus.position.y)) / 9.81;
       const at = this.project(bombPosition(focus.position, focus.velocity, fall), camera);
@@ -130,17 +132,48 @@ export class Hud {
       this.text(`Turn back: leaving the battle in ${Math.ceil(20 - focus.outsideFor)}`, innerWidth / 2, innerHeight * 0.26, 26, 'center', '#ffd36b');
   }
 
-  private instruments(a: Aircraft, human: HumanPilot | null): void {
-    const g = this.g, bottom = innerHeight - 34, speed = Math.hypot(a.velocity.x, a.velocity.y, a.velocity.z);
+  /** Help with launching and landing: where the ship's wind is, and what the landing signal officer thinks. */
+  private deckAdvice(a: Aircraft, human: HumanPilot): void {
+    const obs = human.latest!, g = this.g, x = innerWidth / 2;
+    const ship = obs.ships.find((s) => s.id === obs.self.onDeck) ?? obs.ships.find((s) => s.team === a.team && s.spec.flightDeck);
+    if (!ship) return;
+    const frame = deckFrame(ship, obs.wind);
+    const say = (text: string, y = innerHeight - 92, size = 26) => this.text(text, x, y, size, 'center');
+    if (obs.self.below) say(obs.self.ready ? 'Repaired and rearmed. Press G to come up' : 'In the hangar: repairing and rearming');
+    else if (obs.self.onDeck >= 0) {
+      const at = frame.place(a.position), lift = ship.spec.flightDeck!.elevators.some((e) => Math.abs(e.x - at.x) < 5 && Math.abs(e.z - at.z) < 5);
+      const still = a.surfaces.throttle < 0.1;
+      if (a.wire) say('Hooked');
+      else if (still && lift) say('On the lift. Press G to go below, or throttle up to leave');
+      else if (still) say(Math.abs(frame.crosswind) > 4 ? 'Wait: the ship is turning into the wind' : 'Hold Shift for full throttle, and steer for the bow');
+      this.text(`Wind over the deck ${Math.round(frame.headwind * 1.944)} knots, across it ${Math.round(Math.abs(frame.crosswind) * 1.944)}`, x, innerHeight - 66, 16, 'center', 'rgba(243,239,226,.85)');
+    } else {
+      const p = paddles(obs.self, ship, obs.wind);
+      if (!p) return;
+      say(p.call);
+      // The dot is you and the cross is the ideal path, seen from behind.
+      const cy = innerHeight - 170, scale = 34 / (4 + p.distance * 0.04), cap = (v: number) => Math.max(-40, Math.min(40, v * scale));
+      g.strokeStyle = 'rgba(243,239,226,.8)';
+      g.lineWidth = 1.4;
+      g.beginPath(); g.moveTo(x - 44, cy); g.lineTo(x + 44, cy); g.moveTo(x, cy - 44); g.lineTo(x, cy + 44); g.stroke();
+      g.fillStyle = Math.abs(p.high) * scale < 12 && Math.abs(p.right) * scale < 12 ? '#8be08b' : '#ffb14d';
+      g.beginPath(); g.arc(x + cap(p.right), cy - cap(p.high), 7, 0, 7); g.fill();
+    }
+  }
+
+  private instruments(world: World, a: Aircraft, human: HumanPilot | null): void {
+    const g = this.g, bottom = innerHeight - 34, speed = Math.hypot(a.velocity.x - world.wind.x, a.velocity.y, a.velocity.z - world.wind.z);
     const column = (x: number, label: string, value: string, warn = false) => {
       this.text(value, x, bottom, 34, 'left', warn ? '#ffb14d' : INK, 500);
       this.text(label, x, bottom + 18, 13, 'left', 'rgba(243,239,226,.75)');
     };
-    column(32, 'knots', String(Math.round(speed * 1.944)), speed < 50);
-    column(122, 'feet', Math.round((a.position.y * 3.281) / 10) * 10 + '', a.position.y < 120);
+    column(32, 'knots', String(Math.round(speed * 1.944)), speed < 36);
+    column(122, 'feet', Math.round((a.position.y * 3.281) / 10) * 10 + '', a.position.y < 60 && a.deck < 0);
     column(232, 'g', a.g.toFixed(1), a.g > 6.5);
     column(302, 'rounds', String(a.rounds), a.rounds < 150);
     if (a.spec.bombs) column(392, 'bombs', String(a.bombs));
+    const down = [a.gear > 0.05 && 'gear', a.flaps > 0.05 && 'flaps', a.hook > 0.05 && 'hook'].filter(Boolean).join(', ');
+    if (down) this.text(`${down} down`, 32, bottom - (human ? 76 : 50), 15, 'left', '#ffd36b');
     if (human) {
       g.fillStyle = 'rgba(243,239,226,.25)';
       g.fillRect(32, bottom - 46, 330, 4);

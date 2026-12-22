@@ -94,7 +94,7 @@ class CarrierPilot implements Controller {
       case 'stopping': return this.stop(obs, home, frame, at, going);
       case 'taxiing': return this.taxi(obs, home, frame, at, going);
       default:
-        if (this.shouldGoHome(self)) { this.phase = 'returning'; return this.join(obs, home, frame, at); }
+        if (this.wantsHome(self)) { this.phase = 'returning'; return this.join(obs, home, frame, at); }
         return this.fight(obs);
     }
   }
@@ -105,7 +105,8 @@ class CarrierPilot implements Controller {
     if (intent) this.intent = intent;
     return { gear: false, flaps: 0, hook: false, ...command };
   }
-  private shouldGoHome(self: SelfState): boolean {
+  /** Out of ammunition, bomb gone, or badly damaged. Replaceable, for pilots with other reasons to land. */
+  wantsHome(self: SelfState): boolean {
     const full = self.spec.guns.positions.length * self.spec.guns.roundsPerGun, h = self.health;
     const worst = Math.min(h.engine, h.controls, h.leftWing, h.rightWing, h.tail);
     return self.rounds < full * 0.08 || (this.armed && self.bombs === 0) || worst < 0.4;
@@ -261,12 +262,29 @@ class CarrierPilot implements Controller {
 /** Give any fighter or bomber pilot the skills to work from a carrier. */
 export const fromCarrier = (pilot: ControllerFactory): ControllerFactory => (info) => new CarrierPilot(() => pilot(info), info.id);
 
+/** What the landing signal officer on the stern would tell a pilot, and how far off the ideal path they are (metres). */
+export interface Paddles { call: string; high: number; right: number; distance: number }
+export function paddles(self: SelfState, ship: ShipContact, wind: Vec3): Paddles | null {
+  const deck = ship.spec.flightDeck;
+  if (!deck || self.onDeck >= 0) return null;
+  const frame = deckFrame(ship, wind), at = frame.place(self.position), going = frame.motion(self.velocity);
+  const distance = at.z - deck.wires[0];
+  if (distance < 0 || distance > 2600 || Math.abs(at.x) > 500 || going.z > -3) return null;
+  const high = at.y - deck.height - 1.9 - SLOPE * distance, right = at.x - CENTRE;
+  const fast = self.speed / (stallOf(self, self.flaps) * 1.2), slack = 1.5 + distance * 0.012;
+  const call = self.hook < 0.5 || self.gear < 0.9 ? 'Gear, flaps and hook down (L)'
+    : fast < 0.93 ? 'Too slow, add power' : high < -slack ? 'You are low' : high > slack ? 'You are high'
+    : right > slack ? 'Come left' : right < -slack ? 'Come right' : fast > 1.25 ? 'Too fast, ease the throttle'
+    : distance < 45 ? 'Cut the throttle!' : 'Looking good, hold it';
+  return { call, high, right, distance };
+}
+
 /** Steams into the wind whenever aircraft are on deck, below, or coming home; otherwise holds the original course. */
-export const baselineCaptain = (): Captain => {
+export const baselineCaptain = (always = false): Captain => {
   const cruise: Record<number, number> = {};
   return ({ wind, ships, aircraft }) => {
     const orders: Record<number, number> = {};
-    const flying = aircraft.some((a) => a.onDeck >= 0 || a.below || a.gear > 0.5);
+    const flying = always || aircraft.some((a) => a.onDeck >= 0 || a.below || a.gear > 0.5);
     const calm = hypot(wind.x, wind.z) < 0.5;
     for (const s of ships) {
       cruise[s.id] ??= s.heading;

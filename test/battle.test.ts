@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PILOTS } from '../src/bots/baseline.ts';
+import { PILOTS } from '../src/bots/pilots.ts';
 import type { ControllerFactory } from '../src/sim/controller.ts';
 import { v3 } from '../src/sim/math.ts';
 import { battle } from '../src/sim/scenarios.ts';

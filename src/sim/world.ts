@@ -87,7 +87,7 @@ export interface Entry {
   /** Start parked on a ship instead: index into `ships`, and place on its deck. */
   deck?: { ship: number; x: number; z: number };
 }
-export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; wind?: Vec3; captains?: Partial<Record<Team, Captain>>; timeLimit?: number; arenaRadius?: number }
+export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; wind?: Vec3; captains?: Partial<Record<Team, Captain>>; /** Nobody to fight: carry on until the time limit. */ practice?: boolean; timeLimit?: number; arenaRadius?: number }
 export interface Result { winner: Team | 'draw'; reason: string; time: number }
 
 /** Closed form for quadratic drag plus gravity, shared with the renderer so tracers match real rounds. */
@@ -125,6 +125,7 @@ export class World {
   readonly arenaRadius: number;
   readonly seed: number;
   readonly wind: Vec3;
+  private readonly practice: boolean;
   private readonly captains: Partial<Record<Team, Captain>>;
   private readonly random: () => number;
   private readonly grid = new Map<number, Aircraft[]>();
@@ -135,6 +136,7 @@ export class World {
     this.arenaRadius = options.arenaRadius ?? 15000;
     this.random = makeRng(options.seed);
     this.wind = options.wind ?? v3();
+    this.practice = options.practice ?? false;
     this.captains = options.captains ?? {};
     options.ships?.forEach((e, i) => this.ships.push(createShip(e, i, this.random)));
     options.entries.forEach((e, id) => {
@@ -633,6 +635,10 @@ export class World {
   }
 
   private judge(): void {
+    if (this.practice) {
+      if (this.time >= this.timeLimit) this.result = { winner: 'draw', reason: 'time limit', time: this.time };
+      return;
+    }
     const alive = { red: 0, blue: 0 }, dealt = { red: 0, blue: 0 };
     for (const a of this.aircraft) {
       if (a.status === 'alive' || a.status === 'hangar') alive[a.team]++;

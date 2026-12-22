@@ -1,9 +1,11 @@
 import * as THREE from 'three';
-import { PILOTS } from './bots/baseline.ts';
+import { PILOTS } from './bots/pilots.ts';
+import { baselineCaptain } from './bots/carrier.ts';
+import { fromShip } from './sim/deck.ts';
 import type { Team } from './sim/controller.ts';
-import { battle } from './sim/scenarios.ts';
+import { battle, carrierOperations } from './sim/scenarios.ts';
 import type { AircraftType } from './sim/specs.ts';
-import { TICK, World } from './sim/world.ts';
+import { TICK, World, type WorldOptions } from './sim/world.ts';
 import { Sound } from './view/audio.ts';
 import { BattleView } from './view/battleView.ts';
 import { makeBackground } from './view/environment.ts';
@@ -42,29 +44,41 @@ const pipeline = new Pipeline(renderer);
 const hud = new Hud($<HTMLCanvasElement>('hud'));
 const sound = new Sound();
 
-type View = 'chase' | 'cockpit' | 'orbit' | 'flyby';
+type View = 'chase' | 'cockpit' | 'orbit' | 'flyby' | 'island';
 let world!: World, human: HumanPilot | null = null, focus = 0, playing = false, paused = false, speed = 1, showHud = true;
 let viewMode: View = 'chase', lookBack = false, over = -1, carry = 0;
 const orbit = { yaw: 0.6, pitch: 0.12, distance: 17 };
-const flybyAt = new THREE.Vector3();
+const flybyAt = new THREE.Vector3(), gaze = new THREE.Vector3();
+/** Let the camera choose whom to watch on the flight deck. */
+let directing = false, directAt = 0;
 let smoothForward = new THREE.Vector3(0, 0, -1);
 
-function begin(mode: string, seed: number, type: AircraftType): void {
+let mode = 'skirmish';
+function begin(chosen: string, seed: number, type: AircraftType): void {
   const bot = { name: 'baseline', create: PILOTS.baseline };
   human = null;
+  mode = chosen;
   const sizes = { duel: [1, 0], squadron: [8, 0], strike: [8, 6], watch: [40, 20], fleet: [80, 40], skirmish: [12, 0], wildcats: [1, 0] } as Record<string, [number, number]>;
-  const [fighters, bombers] = sizes[mode] ?? sizes.duel;
-  const ships = bombers > 0;
-  const options = battle(seed, { blue: { pilot: bot, fighters, bombers, type, ships }, red: { pilot: bot, fighters, bombers, type: mode === 'watch' || mode === 'strike' ? 'zero' : 'wildcat', ships } });
-  const player = mode === 'strike' ? fighters : 0;
-  if (['duel', 'squadron', 'strike'].includes(mode)) {
+  const captains = { blue: baselineCaptain(), red: baselineCaptain() };
+  let options: WorldOptions, player = 0;
+  if (mode === 'launch' || mode === 'landing' || mode === 'deck') {
+    const pilot = { name: 'circuits', create: PILOTS.circuits };
+    options = carrierOperations(seed, pilot, type, mode === 'landing' ? 1 : mode === 'launch' ? 8 : 14, mode === 'landing' ? 'approach' : 'deck', { blue: baselineCaptain(true) });
+  } else {
+    const [fighters, bombers] = sizes[mode] ?? sizes.duel, ships = bombers > 0;
+    const enemy = mode === 'watch' || mode === 'strike' ? 'zero' : 'wildcat';
+    options = battle(seed, { blue: { pilot: bot, fighters, bombers, type: type === 'dauntless' ? 'wildcat' : type, ships }, red: { pilot: bot, fighters, bombers, type: enemy, ships } }, undefined, captains);
+    if (mode === 'strike') player = fighters;
+  }
+  if (['duel', 'squadron', 'strike', 'launch', 'landing'].includes(mode)) {
     const pilot = (human = new HumanPilot());
     options.entries[player] = { ...options.entries[player], pilot: 'human', create: () => pilot };
   }
   world = new World(options);
   view.reset(world);
   focus = player;
-  viewMode = human ? 'chase' : 'orbit';
+  viewMode = human ? 'chase' : mode === 'deck' ? 'island' : 'orbit';
+  directing = mode === 'deck';
   playing = true;
   paused = false;
   speed = 1;
@@ -72,6 +86,7 @@ function begin(mode: string, seed: number, type: AircraftType): void {
   carry = 0;
   shared.uTime.value = 0;
   smoothForward = new THREE.Vector3(0, 0, -1).applyQuaternion(view.pose(focus).rotation);
+  if (world.aircraft[focus].deck >= 0) smoothForward.setY(0.02).normalize();
   $('feed').replaceChildren();
   $('watching').textContent = '';
   pipeline.cut();
@@ -96,7 +111,9 @@ function tick(): void {
     if (e.kind === 'destroyed') {
       const victim = world.aircraft[e.target], by = e.by >= 10000 ? 'ship gunfire' : e.by >= 0 ? label(e.by) : null;
       feed(by ? `${by} shot down ${label(e.target)}` : `${label(e.target)} ${e.cause}`, victim.team === 'red' ? 'blue' : 'red');
-    } else if (e.kind === 'sunk') {
+    } else if (e.kind === 'trap') feed(`${label(e.id)} caught cable ${e.wire}`, world.aircraft[e.id].team);
+    else if (e.kind === 'cleared') feed(`Wreck of ${label(e.target)} pushed over the side`, world.aircraft[e.target].team);
+    else if (e.kind === 'sunk') {
       const s = world.ships[e.target - 10000];
       feed(`${label(e.by)} sank a ${s.spec.name.toLowerCase()}`, s.team === 'red' ? 'blue' : 'red');
     }
@@ -106,6 +123,7 @@ function tick(): void {
 function placeCamera(dt: number): void {
   const pose = view.pose(focus), a = world.aircraft[focus], p = pose.position;
   const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(pose.rotation), up = new THREE.Vector3(0, 1, 0).applyQuaternion(pose.rotation);
+  let zoom = 62;
   view.hiddenAircraft = -1;
   camera.up.set(0, 1, 0);
   const flying = human && a.status === 'alive' && a.pilot === 'human';
@@ -120,6 +138,16 @@ function placeCamera(dt: number): void {
     const look = lookBack ? smoothForward.clone().negate() : smoothForward;
     camera.position.copy(p).addScaledVector(look, -15).add(new THREE.Vector3(0, 3.4, 0));
     camera.lookAt(camera.position.clone().add(look));
+  } else if (viewMode === 'island') {
+    // From the walkway on the carrier's island, zooming in on distant aircraft.
+    const ship = world.ships.filter((s) => s.spec.flightDeck).sort((m, n) => Math.hypot(m.position.x - p.x, m.position.z - p.z) - Math.hypot(n.position.x - p.x, n.position.z - p.z))[0];
+    if (ship) {
+      const at = fromShip(ship, { x: 10.2, y: ship.spec.flightDeck!.height + 12, z: 6 });
+      camera.position.set(at.x, at.y, at.z);
+      gaze.lerp(p, gaze.distanceTo(p) > 4000 ? 1 : 1 - Math.exp(-dt * 5));
+      camera.lookAt(gaze);
+      zoom = THREE.MathUtils.clamp(3300 / Math.max(camera.position.distanceTo(gaze), 50), 9, 62);
+    }
   } else if (viewMode === 'flyby') {
     const velocity = new THREE.Vector3(a.velocity.x, a.velocity.y, a.velocity.z);
     if (flybyAt.distanceTo(p) > 420 || flybyAt.lengthSq() === 0) {
@@ -135,6 +163,7 @@ function placeCamera(dt: number): void {
     camera.lookAt(p);
   }
   camera.position.y = Math.max(camera.position.y, 2);
+  if (Math.abs(camera.fov - zoom) > 0.01) { camera.fov += (zoom - camera.fov) * (viewMode === 'island' && dt ? 1 - Math.exp(-dt * 3) : 1); camera.updateProjectionMatrix(); }
   camera.updateMatrixWorld();
 }
 
@@ -148,14 +177,27 @@ function updateScore(): void {
   if (world.result && over < 0) over = world.time;
   if (world.result) {
     const w = world.result.winner, mine = human ? w === 'blue' ? 'You win' : w === 'draw' ? 'A draw' : 'You lose' : w === 'draw' ? 'A draw' : `${w === 'red' ? 'Red' : 'Blue'} wins`;
-    status.textContent = `${mine} (${world.result.reason}). Press Enter to go again, or Escape for the menu.`;
+    status.textContent = `${mode === 'deck' || mode === 'launch' || mode === 'landing' ? 'Time is up' : `${mine} (${world.result.reason})`}. Press Enter to go again, or Escape for the menu.`;
   } else if (paused) status.textContent = 'Paused. Press P to carry on.';
-  else if (human && a.pilot === 'human' && a.status === 'alive')
+  else if (human && a.pilot === 'human' && (a.status === 'alive' || a.status === 'hangar'))
     status.textContent = document.pointerLockElement ? '' : 'Click to capture the mouse';
   else status.textContent = `Watching ${label(focus)}${speed !== 1 ? `, ${speed}× speed` : ''}`;
 }
 
 /** Follow someone still flying, preferably someone in a fight. */
+/** Watch whoever is doing the most interesting thing on or near the flight deck. */
+function direct(): void {
+  const worth = (a: (typeof world.aircraft)[number]) => {
+    const mode = (a.controller as { intent?: { mode: string } }).intent?.mode, s = world.ships[0];
+    const away = Math.hypot(a.position.x - s.position.x, a.position.z - s.position.z);
+    if (a.wreck) return 9;
+    if (a.status !== 'alive') return -1;
+    return { stopping: 8, rolling: 6, groove: away < 900 ? 7 : 3 - away / 3000, waveoff: 5 - away / 400, climbing: 4.5 - away / 250, taxiing: 2, returning: 1 - away / 9000 }[mode ?? ''] ?? 0;
+  };
+  const best = world.aircraft.reduce((m, a) => (worth(a) > worth(m) ? a : m), world.aircraft[focus]);
+  if (worth(best) > worth(world.aircraft[focus]) + 0.5) focus = best.id;
+}
+
 function pickFocus(step: number): void {
   const alive = world.aircraft.filter((a) => a.status === 'alive');
   if (!alive.length) return;
@@ -187,8 +229,10 @@ function render(dt: number): void {
       carry -= TICK;
       if (performance.now() - started > 40) carry = 0; // never let a slow machine spiral
     }
+    if (directing && world.time > directAt) { directAt = world.time + 1; direct(); }
+    if (world.time < directAt - 2) directAt = 0;
     const a = world.aircraft[focus];
-    waited = a.status === 'alive' ? 0 : waited + dt;
+    waited = a.status === 'alive' || a.status === 'hangar' ? 0 : waited + dt;
     if (waited > 4 && !world.result) { waited = 0; pickFocus(0); if (human) viewMode = 'orbit'; }
   }
   shared.uTime.value = world.time + carry;
@@ -244,17 +288,19 @@ addEventListener('keydown', (e) => {
   if (e.repeat) return;
   const flying = human && world.aircraft[focus].pilot === 'human' && world.aircraft[focus].status === 'alive';
   if (e.code === 'KeyV') {
-    const order: View[] = flying ? ['chase', 'cockpit'] : ['orbit', 'chase', 'cockpit', 'flyby'];
+    const carrier = world.ships.some((s) => s.spec.flightDeck && s.health > 0);
+    const order: View[] = flying ? ['chase', 'cockpit'] : ['orbit', 'chase', 'cockpit', 'flyby', ...(carrier ? ['island' as const] : [])];
     viewMode = order[(order.indexOf(viewMode) + 1) % order.length];
     flybyAt.set(0, 0, 0);
     pipeline.cut();
   } else if (e.code === 'KeyC') lookBack = true;
   else if (e.code === 'KeyG') human?.dropBomb();
+  else if (e.code === 'KeyL') human?.toggleLanding();
   else if (e.code === 'KeyP') paused = !paused;
   else if (e.code === 'KeyH') showHud = !showHud;
   else if (e.code === 'KeyM') sound.toggle();
-  else if (e.code === 'BracketRight' && !flying) pickFocus(1);
-  else if (e.code === 'BracketLeft' && !flying) pickFocus(-1);
+  else if (e.code === 'BracketRight' && !flying) { directing = false; pickFocus(1); }
+  else if (e.code === 'BracketLeft' && !flying) { directing = false; pickFocus(-1); }
   else if (/^Digit[1-4]$/.test(e.code) && !flying) speed = [1, 2, 4, 8][Number(e.code[5]) - 1];
   else if (e.code === 'Enter' && world.result) start();
   else if (e.code === 'Escape') showMenu();
@@ -278,8 +324,8 @@ if (import.meta.env.DEV) {
   // Handles for automated checks and for poking around in the console.
   Object.assign(window, {
     mayday: {
-      get world() { return world; }, orbit, camera, renderer,
-      set focus(id: number) { focus = id; }, set view(v: View) { viewMode = v; flybyAt.set(0, 0, 0); pipeline.cut(); }, set paused(p: boolean) { paused = p; },
+      get world() { return world; }, get human() { return human; }, get focus() { return focus; }, orbit, camera, renderer,
+      set focus(id: number) { focus = id; directing = false; }, set view(v: View) { viewMode = v; flybyAt.set(0, 0, 0); pipeline.cut(); }, set paused(p: boolean) { paused = p; },
       skip(seconds: number) { for (let i = 0; i < seconds / TICK; i++) tick(); },
       render(frames = 1) { for (let i = 0; i < frames; i++) render(0); },
     },

@@ -21,10 +21,13 @@
       <label><input type="radio" name="mode" value="duel" checked><b>Duel</b><i>You against the baseline pilot</i></label>
       <label><input type="radio" name="mode" value="squadron"><b>Squadron</b><i>You lead 8 fighters against 8</i></label>
       <label><input type="radio" name="mode" value="strike"><b>Carrier strike</b><i>You fly a dive bomber at the enemy fleet</i></label>
+      <label><input type="radio" name="mode" value="launch"><b>Take off</b><i>First in line on a crowded carrier deck</i></label>
+      <label><input type="radio" name="mode" value="landing"><b>Landing</b><i>On approach, hook down, 1,900 m to go</i></label>
+      <label><input type="radio" name="mode" value="deck"><b>Flight deck</b><i>Watch 14 aircraft launch, land and rearm</i></label>
       <label><input type="radio" name="mode" value="watch"><b>Watch</b><i>Two fleets, 120 aircraft, no humans</i></label>
     </fieldset>
     <div class="row">
-      <label>Your aircraft <select name="type"><option value="wildcat">Wildcat</option><option value="zero">Zero</option></select></label>
+      <label>Your aircraft <select name="type"><option value="wildcat">Wildcat</option><option value="zero">Zero</option><option value="dauntless">Dauntless</option></select></label>
       <label>Battle number <input name="seed" type="number" min="1" value="1"></label>
       <button type="submit">Take off</button>
     </div>
@@ -34,7 +37,9 @@
     <div><dt>Click</dt><dd>fire</dd></div>
     <div><dt>Shift / Z</dt><dd>throttle up / down</dd></div>
     <div><dt>A D W S Q E</dt><dd>roll, pitch, rudder</dd></div>
-    <div><dt>G / B</dt><dd>drop bomb / dive brakes</dd></div>
+    <div><dt>L</dt><dd>gear, flaps and hook</dd></div>
+    <div><dt>G</dt><dd>drop bomb; on deck, use the lift</dd></div>
+    <div><dt>B</dt><dd>brakes</dd></div>
     <div><dt>V</dt><dd>change view</dd></div>
     <div><dt>C</dt><dd>hold to look behind</dd></div>
     <div><dt>[ ]</dt><dd>watch another aircraft</dd></div>

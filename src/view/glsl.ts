@@ -6,6 +6,7 @@ export const shared = {
   uSun: { value: new THREE.Vector3(0.52, 0.40, -0.75).normalize() },
   uNoise: { value: null as THREE.Texture | null },
   uWaves: { value: null as THREE.Texture | null },
+  uWind: { value: new THREE.Vector3(2, 0, 1) },
   uCloudBase: { value: 520 },
   uCloudTop: { value: 1250 },
 };
@@ -13,7 +14,7 @@ export const SUN_COLOR = new THREE.Color(1.0, 0.93, 0.8);
 
 export const SKY = /* glsl */ `
 precision highp sampler3D;
-uniform float uTime; uniform vec3 uSun; uniform sampler3D uNoise; uniform float uCloudBase; uniform float uCloudTop;
+uniform float uTime; uniform vec3 uSun; uniform vec3 uWind; uniform sampler3D uNoise; uniform float uCloudBase; uniform float uCloudTop;
 const vec3 SUN_RADIANCE = vec3(1.0, 0.93, 0.8) * 5.0;
 
 vec3 hazeColor(vec3 rd) {
@@ -35,7 +36,7 @@ vec3 skyColor(vec3 rd) {
 float cloudDensity(vec3 p, float detail) {
   float h = (p.y - uCloudBase) / (uCloudTop - uCloudBase);
   if (h <= 0.0 || h >= 1.0) return 0.0;
-  p.x += uTime * 6.0;
+  p.xz -= uWind.xz * uTime;
   float region = texture(uNoise, vec3(p.xz / 21000.0, 0.37)).r;
   float cells = texture(uNoise, vec3(p.xz / 6100.0, 0.71)).r;
   float cover = clamp(region * 0.9 + cells * 1.1 - 0.93, 0.0, 1.0);

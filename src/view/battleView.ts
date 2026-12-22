@@ -1,10 +1,12 @@
 import * as THREE from 'three';
 import type { Team } from '../sim/controller.ts';
 import { type Quat, type Vec3, add, addScaled, distance, length, rotate, scale, v3 } from '../sim/math.ts';
+import { fromShip, hookTip, toShip } from '../sim/deck.ts';
 import type { ShipType } from '../sim/ships.ts';
 import type { AircraftType } from '../sim/specs.ts';
 import { type Aircraft, type SimEvent, TICK, type World } from '../sim/world.ts';
 import { type AircraftModel, buildModels } from './aircraftModels.ts';
+import { shared } from './glsl.ts';
 import { MAX_WAKES, wakes } from './environment.ts';
 import { Particles } from './particles.ts';
 import { buildShips } from './shipModels.ts';
@@ -114,8 +116,9 @@ export class BattleView {
   private readonly ships: Record<ShipType, Fleet>;
   private readonly bombs: THREE.InstancedMesh;
   private tracks: Track[] = [];
+  private world: World | null = null;
+  private readonly cables: THREE.InstancedMesh;
   private shotCount = 0;
-  private wakeSmoke = 0;
   /** Set when the player looks out of the cockpit, so their own aircraft is not drawn. */
   hiddenAircraft = -1;
 
@@ -130,13 +133,14 @@ export class BattleView {
     });
     const make = (type: AircraftType) => {
       const m = this.models[type];
-      return new Fleet([m.airframe, m.propeller, m.glass, m.propDisc], [painted, painted, glass, disc], 300);
+      return new Fleet([m.airframe, m.propeller, m.glass, m.propDisc, m.gear, m.hook], [painted, painted, glass, disc, painted, painted], 300);
     };
     this.fleets = { wildcat: make('wildcat'), zero: make('zero'), dauntless: make('dauntless') };
     const hulls = buildShips();
     this.ships = { carrier: new Fleet([hulls.carrier], [hullPaint], 8), destroyer: new Fleet([hulls.destroyer], [hullPaint], 32) };
     for (const f of Object.values(this.fleets)) {
       f.meshes[0].castShadow = f.meshes[0].receiveShadow = true;
+      f.meshes[1].castShadow = f.meshes[4].castShadow = f.meshes[4].receiveShadow = true;
       f.meshes[2].renderOrder = 2;
       f.meshes[3].renderOrder = 3;
       this.group.add(...f.meshes);
@@ -144,14 +148,18 @@ export class BattleView {
     for (const f of Object.values(this.ships)) { f.meshes[0].castShadow = f.meshes[0].receiveShadow = true; this.group.add(...f.meshes); }
     this.bombs = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.22, 1.1, 6, 14).rotateX(Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x4c5236, roughness: 0.7 }), 200);
     this.bombs.frustumCulled = false;
-    this.group.add(this.bombs, this.particles.group, this.shadowLight, this.shadowLight.target);
+    this.cables = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.035, 1, 6), new THREE.MeshStandardMaterial({ color: 0x9a9da0, roughness: 0.35, metalness: 0.8 }), 200);
+    this.cables.frustumCulled = false;
+    this.group.add(this.cables, this.bombs, this.particles.group, this.shadowLight, this.shadowLight.target);
     this.shadowLight.castShadow = true;
-    this.shadowLight.shadow.mapSize.set(2048, 2048);
+    this.shadowLight.shadow.mapSize.set(4096, 4096);
     this.shadowLight.shadow.bias = -0.0004;
     this.shadowLight.shadow.normalBias = 0.03;
   }
 
   reset(world: World): void {
+    this.world = world;
+    shared.uWind.value.set(world.wind.x || 2, 0, world.wind.z || (world.wind.x ? 0 : 1));
     this.particles.clear();
     this.tracks = world.aircraft.map((a) => ({
       pose: { position: new THREE.Vector3(a.position.x, a.position.y, a.position.z), rotation: new THREE.Quaternion(a.rotation.x, a.rotation.y, a.rotation.z, a.rotation.w) },
@@ -172,7 +180,7 @@ export class BattleView {
   /** Call after each simulation tick to turn events into effects. */
   afterTick(world: World): void {
     for (const e of world.events) this.effect(world, e);
-    if (world.tick % 5 === 0) for (const a of world.aircraft) if (a.status !== 'gone') this.trails(world, a);
+    if (world.tick % 5 === 0) for (const a of world.aircraft) if (a.status !== 'gone' && a.status !== 'hangar') this.trails(world, a);
     if (world.tick % 24 === 0) this.shipSmoke(world);
   }
 
@@ -210,6 +218,15 @@ export class BattleView {
       case 'muzzle':
         p.puff(t, { position: addScaled(e.position, e.direction, 6), velocity: scale(e.direction, 14), life: 0.14, size: [1.5, 4], shade: 0.4, opacity: 0.9, heat: 24, drag: 3 });
         p.puff(t, { position: addScaled(e.position, e.direction, 7), velocity: scale(e.direction, 22), life: 2.6, size: [1.5, 6], shade: 0.42, opacity: 0.5, drag: 2.5, rise: 0.6 });
+        break;
+      case 'touchdown': {
+        const wheels = world.aircraft[e.id].spec.wheels.main;
+        for (const side of [-1, 1]) for (let i = 0; i < 4; i++)
+          p.puff(t, { position: add(e.position, rotate(world.aircraft[e.id].rotation, v3(side * wheels.x, wheels.y + 0.15, wheels.z))), velocity: scale(world.aircraft[e.id].velocity, 0.75), life: 0.7 + r() * 0.5, size: [0.2, 1.1 + r()], shade: 0.6, opacity: 0.4, drag: 3, rise: 0.4 });
+        break;
+      }
+      case 'trap':
+        this.burst(t, addScaled(world.aircraft[e.id].position, rotate(world.aircraft[e.id].rotation, hookTip(world.aircraft[e.id].spec)), 1), scale(world.aircraft[e.id].velocity, 0.9), 8, 5, () => ({ life: 0.25, size: [0.05, 0.14], shade: 0.6, opacity: 0.8, heat: 26, drag: 2 }));
         break;
       case 'splash':
         this.column(t, e.position, 1);
@@ -272,8 +289,11 @@ export class BattleView {
   }
 
   private shipSmoke(world: World): void {
-    this.wakeSmoke++;
     for (const s of world.ships) {
+      // Carriers let a wisp of steam trail back from the bow, so that pilots can see when the wind is down the deck.
+      if (s.spec.flightDeck && s.health > 0 && s.spec.flightDeck.halfLength)
+        for (let i = 0; i < 2; i++)
+          this.particles.puff(world.time - i * 0.1, { position: fromShip(s, v3(-1.5, s.spec.flightDeck.height + 0.15, -115)), velocity: { ...s.velocity }, life: 3.4, size: [0.12, 1.1], shade: 0.95, opacity: 0.3, drag: 4, rise: 0.1 });
       const sunkFor = world.time - s.sunkAt;
       if (s.health > 0.92 || sunkFor > 70) continue;
       const damage = 1 - s.health, big = s.type === 'carrier' ? 1 : 0.55;
@@ -288,6 +308,15 @@ export class BattleView {
     }
   }
 
+  /** How far the hook hangs down: its full swing in the air, less when the deck pushes it up. */
+  private hookAngle(a: Aircraft): number {
+    const pivot = this.models[a.type].hookPivot, tip = hookTip(a.spec), full = Math.atan2(pivot.y - tip.y, tip.z - pivot.z);
+    if (a.deck < 0) return full;
+    const ship = this.world!.ships[a.deck], height = toShip(ship, add(a.position, rotate(a.rotation, pivot))).y - ship.spec.flightDeck!.height;
+    const back = rotate(a.rotation, v3(0, 0, 1)), reach = Math.hypot(pivot.y - tip.y, tip.z - pivot.z);
+    return Math.max(0, Math.min(full, Math.asin(Math.max(-1, Math.min(1, height / reach))) + Math.asin(back.y)));
+  }
+
   /** Update everything drawn. `blendFactor` is how far we are between the previous tick and the current one. */
   update(world: World, blendFactor: number, dt: number, focus: THREE.Vector3): void {
     const one = new THREE.Vector3(1, 1, 1), q = new THREE.Quaternion();
@@ -297,22 +326,27 @@ export class BattleView {
       const p = add(scale(t.previous, 1 - blendFactor), scale(a.position, blendFactor));
       t.pose.position.set(p.x, p.y, p.z);
       t.pose.rotation.set(t.previousRotation.x, t.previousRotation.y, t.previousRotation.z, t.previousRotation.w).slerp(q.set(a.rotation.x, a.rotation.y, a.rotation.z, a.rotation.w), blendFactor);
-      if (a.status === 'gone' || a.id === this.hiddenAircraft) continue;
+      if (a.status === 'gone' || a.status === 'hangar' || a.id === this.hiddenAircraft) continue;
       const turning = a.status === 'alive' && a.health.engine > 0;
-      t.spin += dt * (turning ? 9 + a.surfaces.throttle * 16 : 2.5);
+      t.spin += dt * (turning ? 7 + a.surfaces.throttle * 18 : a.parked || a.deck >= 0 ? 0 : 2.5);
       const airframe = new THREE.Matrix4().compose(t.pose.position, t.pose.rotation, one);
       const hub = new THREE.Matrix4().makeTranslation(0, 0, this.models[a.type].hub);
       const spun = airframe.clone().multiply(hub).multiply(new THREE.Matrix4().makeRotationZ(-t.spin));
       const blur = turning ? spun : new THREE.Matrix4().makeScale(0, 0, 0);
-      this.fleets[a.type].put(a.team, [airframe, spun, airframe, blur]);
+      const model = this.models[a.type];
+      // The gear folds upwards into the airframe; the hook swings down about its pivot.
+      const gear = a.gear < 0.03 ? new THREE.Matrix4().makeScale(0, 0, 0)
+        : airframe.clone().multiply(new THREE.Matrix4().makeTranslation(0, (1 - a.gear) * 1.3, 0)).multiply(new THREE.Matrix4().makeScale(1, 0.35 + 0.65 * a.gear, 1));
+      const hook = airframe.clone().multiply(new THREE.Matrix4().makeTranslation(model.hookPivot))
+        .multiply(new THREE.Matrix4().makeRotationX(-0.03 + a.hook * this.hookAngle(a)));
+      this.fleets[a.type].put(a.team, [airframe, spun, airframe, blur, gear, hook]);
     }
     let w = 0;
     for (const s of world.ships) {
-      const sinking = Math.max(0, world.time - s.sunkAt), sink = Math.min(sinking / 70, 1);
-      const m = new THREE.Matrix4().compose(
-        new THREE.Vector3(s.position.x, -sink * sink * (s.spec.deck + 40), s.position.z),
-        new THREE.Quaternion(s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w)
-          .multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(sink * 0.22 + Math.sin(world.time * 0.4 + s.id) * 0.004, 0, sink * 0.5 + Math.sin(world.time * 0.55 + s.id) * 0.012))), one);
+      const sink = Math.min(Math.max(0, world.time - s.sunkAt) / 70, 1);
+      const from = s.before.position, m = new THREE.Matrix4().compose(
+        new THREE.Vector3(from.x, from.y, from.z).lerp(new THREE.Vector3(s.position.x, s.position.y, s.position.z), blendFactor),
+        new THREE.Quaternion(s.rotation.x, s.rotation.y, s.rotation.z, s.rotation.w), one);
       if (sink < 1) this.ships[s.type].put(s.team, [m]);
       if (w < MAX_WAKES) {
         const v = length(s.velocity), f = rotate(s.rotation, v3(0, 0, -1));
@@ -331,16 +365,42 @@ export class BattleView {
     });
     this.bombs.instanceMatrix.needsUpdate = true;
 
+    this.drawCables(world);
+
     // Shadows cover whatever the camera is watching: tight for aircraft, wide when near ships.
-    const near = world.ships.some((s) => distance(s.position, focus) < 500);
-    const reach = near ? 160 : 14, light = this.shadowLight, cam = light.shadow.camera;
+    const near = world.ships.some((s) => distance(s.position, focus) < 260);
+    const reach = near ? 60 : 14, light = this.shadowLight, cam = light.shadow.camera;
     light.target.position.copy(focus);
-    light.position.copy(focus).addScaledVector(this.sun, reach * 3);
+    light.position.copy(focus).addScaledVector(this.sun, Math.max(120, reach * 3));
     if (cam.right !== reach) {
-      cam.left = cam.bottom = -reach; cam.right = cam.top = reach; cam.near = 1; cam.far = reach * 6;
+      cam.left = cam.bottom = -reach; cam.right = cam.top = reach; cam.near = 1; cam.far = Math.max(240, reach * 6);
       cam.updateProjectionMatrix();
     }
     this.particles.flush();
+  }
+  /** Arrestor cables: straight across the deck, or pulled into a V by an aircraft that has caught one. */
+  private drawCables(world: World): void {
+    let n = 0;
+    const put = (a: Vec3, b: Vec3) => {
+      const from = new THREE.Vector3(a.x, a.y, a.z), to = new THREE.Vector3(b.x, b.y, b.z), d = to.clone().sub(from), l = d.length();
+      if (n >= 200) return;
+      this.cables.setMatrixAt(n++, new THREE.Matrix4().compose(from.add(to).multiplyScalar(0.5), new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize()), new THREE.Vector3(1, l, 1)));
+    };
+    world.ships.forEach((s, i) => {
+      const deck = s.spec.flightDeck;
+      if (!deck || s.sunkAt < world.time - 20) return;
+      deck.wires.forEach((z, index) => {
+        const caught = world.aircraft.find((a) => a.wire?.ship === i && a.wire.index === index);
+        const y = deck.height + 0.1, left = fromShip(s, v3(-deck.wireReach, y, z)), right = fromShip(s, v3(deck.wireReach, y, z));
+        if (!caught) { put(left, right); return; }
+        const p = this.tracks[caught.id].pose, m = this.models[caught.type];
+        const angle = -0.03 + this.hookAngle(caught), tip = hookTip(caught.spec), reach = m.hookPivot.distanceTo(new THREE.Vector3(0, tip.y, tip.z));
+        const at = m.hookPivot.clone().add(new THREE.Vector3(0, -Math.sin(angle) * reach, Math.cos(angle) * reach)).applyQuaternion(p.rotation).add(p.position);
+        put(left, at); put(at, right);
+      });
+    });
+    this.cables.count = n;
+    this.cables.instanceMatrix.needsUpdate = true;
   }
   sun = new THREE.Vector3(0, 1, 0);
 }

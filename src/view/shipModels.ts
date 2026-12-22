@@ -39,7 +39,6 @@ function carrier(): THREE.BufferGeometry {
   for (let z = -104; z <= 104; z += 13) b.add(box(0.55, 0.05, 7, -1.5, 17.13, z), LINE, { rough: 0.8 });
   for (const x of [-12.5, 10]) b.add(box(0.35, 0.05, s.length * 0.93, x, 17.13, 0), LINE, { rough: 0.8 });
   for (const z of [-72, 8, 66]) b.add(box(14.5, 0.06, 13.5, -1.5, 17.12, z), 0x4b3e30, { rough: 0.9 });
-  for (let i = 0; i < 9; i++) b.add(box(s.beam * 0.82, 0.05, 0.16, -0.8, 17.14, 62 + i * 5.2), 0x8b8f92, { metal: 0.6 });
   b.add(box(s.beam * 0.86, 0.06, 5, -0.5, 17.13, -111), 0, { paint: 'accent' });
   // Island.
   const x = 13.4;

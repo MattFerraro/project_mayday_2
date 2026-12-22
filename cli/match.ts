@@ -1,6 +1,7 @@
 // Headless matches: node cli/match.ts --red baseline --blue baseline --fighters 1 --games 20
 import { parseArgs } from 'node:util';
-import { PILOTS } from '../src/bots/baseline.ts';
+import { PILOTS } from '../src/bots/pilots.ts';
+import { baselineCaptain } from '../src/bots/carrier.ts';
 import { battle } from '../src/sim/scenarios.ts';
 import { type AircraftType, SPECS } from '../src/sim/specs.ts';
 import { World } from '../src/sim/world.ts';
@@ -24,7 +25,7 @@ const causes: Record<string, number> = {};
 let simulated = 0;
 const started = performance.now();
 for (let g = 0; g < Number(o.games); g++) {
-  const world = new World(battle(Number(o.seed) + g, { red: side(o.red, o['red-type']), blue: side(o.blue, o['blue-type']) }));
+  const world = new World(battle(Number(o.seed) + g, { red: side(o.red, o['red-type']), blue: side(o.blue, o['blue-type']) }, undefined, { red: baselineCaptain(), blue: baselineCaptain() }));
   while (!world.result) {
     world.step();
     for (const e of world.events) {

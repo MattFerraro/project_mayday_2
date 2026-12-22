@@ -1,10 +1,32 @@
 import * as THREE from 'three';
-import type { AircraftType } from '../sim/specs.ts';
+import { type AircraftSpec, type AircraftType, SPECS } from '../sim/specs.ts';
+import { hookTip } from '../sim/deck.ts';
 import { Builder, body, loft, tube, wing } from './geometry.ts';
 
 /** What the renderer needs for one aircraft type. Replace `airframe` with a loaded model to use real CAD geometry. */
-export interface AircraftModel { airframe: THREE.BufferGeometry; glass: THREE.BufferGeometry; propeller: THREE.BufferGeometry; propDisc: THREE.BufferGeometry; /** Propeller position along body z. */ hub: number }
+export interface AircraftModel { airframe: THREE.BufferGeometry; glass: THREE.BufferGeometry; propeller: THREE.BufferGeometry; propDisc: THREE.BufferGeometry; /** Propeller position along body z. */ hub: number; /** Drawn with the wheels down; slides up into the airframe. */ gear: THREE.BufferGeometry; /** Pivots at its origin; trails straight back when up. */ hook: THREE.BufferGeometry; hookPivot: THREE.Vector3 }
 
+function undercarriage(spec: AircraftSpec): THREE.BufferGeometry {
+  const b = new Builder(), { main, tail } = spec.wheels, r = 0.34;
+  for (const side of [1, -1]) {
+    const x = side * main.x, y = main.y + r;
+    b.add(tube([side * main.x * 0.62, -0.35, main.z + 0.12], [x, y + 0.02, main.z], 0.055, 0.045), 0x9aa0a4, { rough: 0.35, metal: 0.8 });
+    b.add(tube([side * main.x * 0.3, -0.5, main.z + 0.5], [x, y + 0.1, main.z], 0.035), 0x9aa0a4, { rough: 0.4, metal: 0.7 });
+    b.add(new THREE.TorusGeometry(r - 0.095, 0.095, 12, 28).rotateY(Math.PI / 2).translate(x + side * 0.1, y, main.z), 0x141414, { rough: 0.95 });
+    b.add(new THREE.CylinderGeometry(0.17, 0.17, 0.13, 20).rotateZ(Math.PI / 2).translate(x + side * 0.1, y, main.z), 0xb5b8ba, { rough: 0.4, metal: 0.6 });
+    b.add(new THREE.BoxGeometry(0.03, r * 1.7, r * 1.5).translate(x + side * 0.2, y + 0.18, main.z), 0, { paint: 'camouflage' });
+  }
+  b.add(new THREE.TorusGeometry(0.09, 0.05, 10, 20).rotateY(Math.PI / 2).translate(0, tail.y + 0.14, tail.z), 0x141414, { rough: 0.95 });
+  b.add(tube([0, 0.05, tail.z - 0.15], [0, tail.y + 0.14, tail.z], 0.035), 0x9aa0a4, { rough: 0.4, metal: 0.7 });
+  return b.build();
+}
+function arrestorHook(length: number): THREE.BufferGeometry {
+  const b = new Builder();
+  b.add(tube([0, 0, 0], [0, 0, length], 0.03), 0x23262a, { rough: 0.5, metal: 0.6 });
+  b.add(tube([0, 0, length], [0, -0.1, length - 0.02], 0.045), 0xd8d2c0, { rough: 0.6 });
+  b.add(tube([0, -0.1, length - 0.02], [0, -0.1, length - 0.16], 0.04), 0xd8d2c0, { rough: 0.6 });
+  return b.build();
+}
 const METAL = 0x8a8d90, DARK = 0x17191b, BLACK = 0x0b0b0c;
 
 interface Shape {
@@ -16,7 +38,7 @@ interface Shape {
   propRadius: number; guns: number[]; cowlColor?: number; bomb?: boolean;
 }
 
-function build(s: Shape): AircraftModel {
+function build(s: Shape, spec: AircraftSpec): AircraftModel {
   const b = new Builder(), c = s.cowlRadius, front = s.cowlFrom;
   b.add(body(s.fuselage), 0, { paint: 'camouflage', rough: 0.5 });
   // Cowling: rolled lip, barrel, and cooling flaps standing slightly proud at the back.
@@ -82,7 +104,8 @@ function build(s: Shape): AircraftModel {
     blades.add(loft(rings.slice(0, 5)).rotateZ((i / 3) * Math.PI * 2), 0x141517, { rough: 0.45, metal: 0.3 });
     blades.add(loft(rings.slice(4)).rotateZ((i / 3) * Math.PI * 2), 0xc9a21c, { rough: 0.5 });
   }
-  return { airframe: b.build(), glass, propeller: blades.build(), propDisc: new THREE.CircleGeometry(s.propRadius, 48), hub: front - 0.14 };
+  const tip = hookTip(spec), hookPivot = new THREE.Vector3(0, spec.wheels.tail.y + 0.28, spec.wheels.tail.z - 0.45);
+  return { airframe: b.build(), glass, propeller: blades.build(), propDisc: new THREE.CircleGeometry(s.propRadius, 48), hub: front - 0.14, gear: undercarriage(spec), hook: arrestorHook(hookPivot.distanceTo(new THREE.Vector3(0, tip.y, tip.z))), hookPivot };
 }
 function flipIfInsideOut(g: THREE.BufferGeometry): void {
   // Lathe winding depends on profile direction; compare the first outward normal with its position.
@@ -102,19 +125,19 @@ export const buildModels = (): Record<AircraftType, AircraftModel> => ({
     wing: { span: 5.7, root: 2.5, tip: 1.7, sweep: 0.12, dihedral: 0.085, y: -0.02, z: -1.35 },
     tail: { span: 2.05, root: 1.25, tip: 0.85, y: 0.32, z: 4.35 }, fin: { height: 1.5, root: 1.75, tip: 0.85, y: 0.2, z: 4.0 },
     canopy: { from: -0.85, to: 1.45, y: 0.72, width: 0.37, height: 0.56, frames: 4 }, propRadius: 1.49, guns: [2.3, 2.7, 3.5],
-  }),
+  }, SPECS.wildcat),
   zero: build({
     cowlRadius: 0.62, cowlFrom: -3.0, cowlTo: -1.95, cowlColor: 0x14161a,
     fuselage: [[-2.05, 0, 0.56, 0.57, 0.58, 2.05], [-1.0, 0.02, 0.55, 0.60, 0.62, 2.1], [0, 0.04, 0.51, 0.62, 0.64, 2.1], [1.2, 0.08, 0.43, 0.55, 0.52, 2.1], [2.8, 0.14, 0.29, 0.42, 0.36, 2], [4.4, 0.2, 0.14, 0.27, 0.2, 2], [5.95, 0.24, 0.02, 0.05, 0.05, 2]],
     wing: { span: 5.9, root: 2.5, tip: 1.15, sweep: 0.42, dihedral: 0.1, y: -0.38, z: -1.4 },
     tail: { span: 2.15, root: 1.25, tip: 0.6, y: 0.3, z: 4.35 }, fin: { height: 1.55, root: 1.7, tip: 0.6, y: 0.2, z: 4.05 },
     canopy: { from: -0.75, to: 1.95, y: 0.52, width: 0.36, height: 0.62, frames: 6 }, propRadius: 1.45, guns: [2.4],
-  }),
+  }, SPECS.zero),
   dauntless: build({
     cowlRadius: 0.74, cowlFrom: -3.25, cowlTo: -2.1, bomb: true,
     fuselage: [[-2.2, 0, 0.68, 0.68, 0.7, 2.05], [-1.0, 0.02, 0.66, 0.70, 0.74, 2.2], [0.3, 0.05, 0.61, 0.72, 0.72, 2.3], [1.8, 0.1, 0.51, 0.68, 0.6, 2.2], [3.3, 0.16, 0.36, 0.49, 0.44, 2.1], [4.9, 0.22, 0.18, 0.3, 0.26, 2], [6.4, 0.26, 0.04, 0.1, 0.1, 2]],
     wing: { span: 6.2, root: 2.85, tip: 1.35, sweep: 0.5, dihedral: 0.11, y: -0.5, z: -1.6 },
     tail: { span: 2.45, root: 1.5, tip: 0.8, y: 0.34, z: 4.8 }, fin: { height: 1.6, root: 2.0, tip: 0.85, y: 0.22, z: 4.45 },
     canopy: { from: -1.0, to: 2.7, y: 0.62, width: 0.4, height: 0.62, frames: 7 }, propRadius: 1.65, guns: [],
-  }),
+  }, SPECS.dauntless),
 });

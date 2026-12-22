@@ -24,9 +24,9 @@ const doing = (update: (o: Observation) => Command): ControllerFactory => () => 
 const sitting = doing(() => ({ brakes: true, throttle: 0 }));
 /** Fly for a while, then come home, for ever. */
 const circuits = (seconds: number): ControllerFactory => (info) => {
-  const pilot = fromCarrier(drone)(info) as unknown as { phase: string; shouldGoHome: () => boolean; update: (o: Observation) => Command };
+  const pilot = fromCarrier(drone)(info) as unknown as { phase: string; wantsHome: () => boolean; update: (o: Observation) => Command };
   let since = 0;
-  pilot.shouldGoHome = () => { since++; if (since < seconds * 30) return false; since = 0; return true; };
+  pilot.wantsHome = () => { since++; if (since < seconds * 30) return false; since = 0; return true; };
   return pilot;
 };
 
