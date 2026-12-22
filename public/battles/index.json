@@ -46,5 +46,21 @@
   "seed": 23,
   "minutes": 100,
   "season": 1
+ },
+ {
+  "id": "41-opus-vs-sonnet",
+  "blue": "Opus 5.6",
+  "red": "Sonnet 5.6",
+  "seed": 41,
+  "minutes": 100,
+  "season": 2
+ },
+ {
+  "id": "41-sonnet-vs-opus",
+  "blue": "Sonnet 5.6",
+  "red": "Opus 5.6",
+  "seed": 41,
+  "minutes": 100,
+  "season": 2
  }
 ]

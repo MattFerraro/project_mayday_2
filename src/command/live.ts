@@ -47,7 +47,7 @@ export class LiveCampaign {
     if (!this.thinking && w.tick % 120 === 1) for (const team of ['blue', 'red'] as const) {
       const admiral = this.admirals[team], s = this.staff[team];
       const alive = w.ships.some((x) => x.team === team && x.type === 'carrier' && x.health > 0);
-      if (!admiral || !alive || w.time - this.lastAsked[team] < (w.time < 5 ? 1 : 60) || !(s.urgent.length || w.time >= s.wakeAt)) continue;
+      if (!admiral || !alive || w.time - this.lastAsked[team] < (w.time < 5 ? 1 : 30) || !(s.urgent.length || w.time >= s.wakeAt)) continue;
       this.lastAsked[team] = w.time;
       const answer = admiral.decide(s.report());
       if (!(answer instanceof Promise)) { this.arrived.push(this.accept(team, answer)); continue; }

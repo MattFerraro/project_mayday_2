@@ -20,7 +20,7 @@ export class ClaudeAdmiral implements Admiral {
   private last: { minutes: number; decision: Decision } | null = null;
 
   /** `most`: calls allowed per battle. After that the admiral falls silent and standing operations run their course. */
-  constructor(model: string, briefing: Briefing, setup: Setup, most = 40) { this.name = this.model = model; this.system = admiralBriefing(briefing, setup); this.most = most; }
+  constructor(model: string, briefing: Briefing, setup: Setup, most = 100) { this.name = this.model = model; this.system = admiralBriefing(briefing, setup, most); this.most = most; }
 
   async decide(report: Report): Promise<Decision> {
     if (this.last) {

@@ -4,7 +4,7 @@ import type { Briefing, Setup } from './campaign.ts';
 import type { Decision, Report } from './orders.ts';
 
 /** Standing instructions for an admiral who is a language model. Facts and capabilities only: tactics are theirs to find. */
-export function admiralBriefing(b: Briefing, setup: Setup): string {
+export function admiralBriefing(b: Briefing, setup: Setup, turns = 100): string {
   const minutes = (s: number) => Math.round(s / 60);
   return `You are the admiral of a carrier fleet in a naval battle simulator set in about 1942. It is a strategy game with no people in it, only ships and aircraft. Your opponent is another admiral with an identical fleet, taking decisions under the same rules. Win by sinking all enemy carriers. If time runs out after ${setup.minutes} minutes, or both sides lose all carriers, points decide: 20 per carrier (damage counts in proportion), 5 per destroyer, 1 per aircraft.
 
@@ -28,14 +28,14 @@ YOUR ORDERS (your staff and pilots handle the details)
 - {"do":"redirect","op":n,"target":...}, {"do":"recall","op":n}, {"do":"steer","heading":deg}
 "on_deck" and "ready_below" aircraft can be ordered to fly now; "refitting_below" cannot yet.
 
-Time stands still while you think. You will be asked again after wake_minutes (1 to 20), or sooner if something important happens. Waiting is often right: you do not need to give orders every time.
+Time stands still while you think. You will be asked again after wake_minutes (0.5 to 20), or sooner if something important happens. You have up to ${turns} turns in this battle, enough for one a minute, so stay close to events when they are moving: retarget strikes on fresh sightings, recall what is not needed, time your launches and landings, and prepare the next strike while the last is still coming home. Waiting is often right too: you do not need to give orders every time.
 
 Reply with ONLY a JSON object, no other text:
 {"orders":[...],"wake_minutes":n,"note":"one or two sentences to your future self: what you intend and what you are waiting for"}`;
 }
 
 export function admiralQuestion(report: Report, journal: string[]): string {
-  return `${journal.length ? `YOUR LOG SO FAR\n${journal.slice(-14).join('\n')}\n\n` : ''}SITUATION AT ${report.minutes} MINUTES${report.why.length ? `\nYou are being asked now because: ${report.why.join('; ')}` : ''}\n${JSON.stringify(report, (k, v) => (k === 'why' ? undefined : v), 1)}\n\nYour orders?`;
+  return `${journal.length ? `YOUR LOG SO FAR\n${journal.slice(-30).join('\n')}\n\n` : ''}SITUATION AT ${report.minutes} MINUTES${report.why.length ? `\nYou are being asked now because: ${report.why.join('; ')}` : ''}\n${JSON.stringify(report, (k, v) => (k === 'why' ? undefined : v), 1)}\n\nYour orders?`;
 }
 export const journalEntry = (minutes: number, d: Decision, replies: string[]): string =>
   `[${minutes} min] ${d.note ?? ''}${replies.length ? ` Orders: ${replies.join(' | ')}` : ' No orders.'}`;

@@ -10,7 +10,7 @@ import { ScriptedAdmiral } from '../src/command/scripted.ts';
 const { values: o } = parseArgs({ options: {
   seed: { type: 'string', default: '1' }, blue: { type: 'string', default: 'scripted' }, red: { type: 'string', default: 'scripted' },
   carriers: { type: 'string', default: String(DEFAULT_SETUP.carriers) }, minutes: { type: 'string', default: String(DEFAULT_SETUP.minutes) },
-  save: { type: 'string' }, calls: { type: 'string', default: '40' }, brief: { type: 'boolean', short: 'b', default: false }, quiet: { type: 'boolean', short: 'q', default: false },
+  save: { type: 'string' }, calls: { type: 'string', default: '100' }, brief: { type: 'boolean', short: 'b', default: false }, quiet: { type: 'boolean', short: 'q', default: false },
 } });
 const MODELS: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' };
 const setup = { ...DEFAULT_SETUP, seed: Number(o.seed), carriers: Number(o.carriers), minutes: Number(o.minutes) };

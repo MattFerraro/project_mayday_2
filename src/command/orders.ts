@@ -42,5 +42,5 @@ export function checkDecision(raw: unknown): { decision: Decision; problems: str
     return !!good;
   });
   const wake = Number(d.wake_minutes);
-  return { decision: { orders, wake_minutes: Number.isFinite(wake) ? Math.max(1, Math.min(20, wake)) : 5, note: typeof d.note === 'string' ? d.note.slice(0, 600) : undefined }, problems };
+  return { decision: { orders, wake_minutes: Number.isFinite(wake) ? Math.max(0.5, Math.min(20, wake)) : 5, note: typeof d.note === 'string' ? d.note.slice(0, 600) : undefined }, problems };
 }

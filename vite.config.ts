@@ -30,7 +30,7 @@ function admirals(): Plugin {
       server.middlewares.use('/api/admiral', handle('admiral', async (request) => {
         const { model, briefing, setup, question } = (await body(request)) as { model: string; briefing: { bearing: number; fleet: string }; setup: Recording['setup']; question: string };
         if (!MODELS.has(model)) throw new Error('Unknown model');
-        if (++calls > 300) throw new Error('300 calls since the server started; restart it to allow more');
+        if (++calls > 1500) throw new Error('1500 calls since the server started; restart it to allow more');
         return (await askClaude(model, admiralBriefing(briefing, setup), question)).answer;
       }));
       server.middlewares.use('/api/battles', handle('battles', async (request) => {

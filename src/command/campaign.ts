@@ -66,7 +66,7 @@ export class Campaign {
   private readonly admirals: Record<Team, Admiral>;
   private readonly lastAsked: Record<Team, number> = { red: -999, blue: -999 };
   /** Shortest time between two questions to the same admiral, seconds. */
-  private readonly patience = 60;
+  private readonly patience = 30;
 
   constructor(setup: Setup, make: Record<Team, (b: Briefing) => Admiral>) {
     const { world, staff, briefing } = campaignWorld(setup);
