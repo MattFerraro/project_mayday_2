@@ -168,7 +168,9 @@ class BaselineBomber implements Controller {
 
     const flat = hypot(target.position.x - self.position.x, target.position.z - self.position.z);
     if (this.phase === 'approach') {
-      if (flat < 650 && self.altitude > 1800) this.phase = 'dive';
+      // Peel off one at a time: let anyone close by with a lower number go first.
+      const following = obs.contacts.some((c) => c.team === self.team && c.type === self.type && c.id < self.id && c.range < 330 && c.position.y > 900);
+      if (flat < 650 && self.altitude > 1800 && !following) this.phase = 'dive';
       const ahead = addScaled(target.position, target.velocity, 14);
       const d = sub(ahead, self.position);
       const direction = normalize(v3(d.x, clamp((DIVE_FROM - self.altitude) / 1500, -0.2, 0.2) * hypot(d.x, d.z), d.z));
@@ -182,8 +184,8 @@ class BaselineBomber implements Controller {
     const ship = addScaled(target.position, target.velocity, fall);
     const miss = v3(ship.x - landing.x, 0, ship.z - landing.z);
     const point = addScaled(v3(ship.x, 12 + 4.905 * fall * fall, ship.z), miss, 1.2);
-    const direction = normalize(sub(point, self.position));
-    if (self.altitude < 420) this.phase = 'done'; // too low: break off
+    const direction = avoidTraffic(self, obs.contacts, normalize(sub(point, self.position)));
+    if (self.altitude < 480) this.phase = 'done'; // too low: break off
     return {
       ...steer(self, direction, { maxG: 5 }), throttle: 0.1, brakes: true,
       drop: self.altitude < 850 && length(miss) < (self.altitude < 600 ? 40 : 12),
@@ -195,8 +197,8 @@ class BaselineBomber implements Controller {
     if (target.range > 5000) return { ...this.fallback.update(obs), brakes: false, drop: false };
     const away = normalize(v3(self.position.x - target.position.x + self.velocity.x * 5, 0, self.position.z - target.position.z + self.velocity.z * 5));
     const weave = sin(obs.time * 1.3) * 0.35;
-    const direction = normalize(v3(away.x - away.z * weave, clamp((90 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));
-    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction), 50), { maxG: 6, liftBias: seaBias(self, 50) }), throttle: 1, brakes: false, drop: false };
+    const direction = normalize(v3(away.x - away.z * weave, clamp((140 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));
+    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction), 80), { maxG: 6, liftBias: seaBias(self, 80) }), throttle: 1, brakes: false, drop: false };
   }
 }
 

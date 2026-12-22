@@ -97,6 +97,7 @@ export function avoidSea(self: SelfState, direction: Vec3, floor = 120): Vec3 {
 export const seaBias = (self: SelfState, floor = 120): number =>
   2 * (1 - smoothstep(floor * 0.5, floor * 2 + Math.max(0, -self.velocity.y) * 4, self.altitude));
 
+const SPACING = 36;
 /** Bend a direction away from any aircraft that would otherwise pass dangerously close in the next few seconds. */
 export function avoidTraffic(self: SelfState, contacts: Contact[], direction: Vec3): Vec3 {
   let result = direction;
@@ -106,10 +107,10 @@ export function avoidTraffic(self: SelfState, contacts: Contact[], direction: Ve
     const t = clamp(-dot(d, v) / Math.max(dot(v, v), 1), 0, 2.5);
     const miss = addScaled(d, v, t);
     const gap = length(miss);
-    if (gap > 28) continue;
+    if (gap > SPACING) continue;
     // Steer to the opposite side of the predicted miss; break symmetry to the right, as in the real rules.
     const away = gap > 3 ? scale(miss, -1 / gap) : self.right;
-    result = normalize(addScaled(result, add(away, scale(self.right, 0.3)), (1 - gap / 28) * (1.4 - t * 0.4)));
+    result = normalize(addScaled(result, add(away, scale(self.right, 0.3)), (1 - gap / SPACING) * (1.4 - t * 0.4)));
   }
   return result;
 }
