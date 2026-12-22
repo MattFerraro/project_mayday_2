@@ -1,7 +1,7 @@
 import { acos, cos, hypot, sin } from '../sim/exact.ts';
 import type { Command, Contact, Controller, ControllerFactory, Observation, SelfState, ShipContact } from '../sim/controller.ts';
 import { airDensity, stallSpeed } from '../sim/flight.ts';
-import { type Vec3, add, addScaled, clamp, distance, dot, length, normalize, scale, smoothstep, sub, v3 } from '../sim/math.ts';
+import { type Vec3, add, addScaled, clamp, distance, dot, length, normalize, scale, smoothstep, square, sub, v3 } from '../sim/math.ts';
 import { bombPosition, roundFlightTime } from '../sim/world.ts';
 import { avoidSea, avoidTraffic, seaBias, steer } from './autopilot.ts';
 
@@ -11,7 +11,9 @@ export function leadPoint(self: SelfState, target: Contact, acceleration: Vec3):
   for (let i = 0; i < 3; i++) {
     const t = Math.min(4, roundFlightTime(self.spec.guns.muzzleSpeed + self.speed, distance(aim, self.position)));
     aim = addScaled(addScaled(target.position, target.velocity, t), acceleration, 0.5 * t * t);
-    aim.y += 4.905 * t * t;
+    // The guns are already tilted up to cancel drop at their convergence range.
+    const { muzzleSpeed, convergence } = self.spec.guns;
+    aim.y += 4.905 * (t * t - (distance(target.position, self.position) / convergence) * square(roundFlightTime(muzzleSpeed + 110, convergence)));
     // Rounds also carry any sideways motion of the shooter.
     aim = addScaled(aim, sub(self.velocity, scale(self.forward, self.speed)), -t);
   }
@@ -22,6 +24,8 @@ export function leadPoint(self: SelfState, target: Contact, acceleration: Vec3):
 class BaselineFighter implements Controller {
   /** What the pilot is trying to do right now, for spectators and debugging. */
   intent = { mode: 'search', direction: v3() };
+  private lastDirection = v3();
+  private rate = v3();
   private targetId = -1;
   private lastSeen: { contact: Contact; time: number } | null = null;
   private acceleration = v3();
@@ -95,7 +99,15 @@ class BaselineFighter implements Controller {
     direction = avoidSea(self, avoidTraffic(self, contacts, direction));
     this.intent = { mode, direction };
     const tooFast = target && target.range < 250 && self.speed > length(target.velocity) + 25;
-    return { ...steer(self, direction, maxG, seaBias(self)), throttle: tooFast ? 0.2 : 1, fire };
+    return { ...steer(self, direction, { maxG, liftBias: seaBias(self), rate: this.directionRate(direction, obs.dt) }), throttle: tooFast ? 0.2 : 1, fire };
+  }
+
+  /** How fast the wanted direction is swinging, ignoring sudden changes of mind. */
+  private directionRate(direction: Vec3, dt: number): Vec3 {
+    const raw = scale(sub(direction, this.lastDirection), 1 / dt);
+    this.lastDirection = direction;
+    this.rate = length(raw) > 1 ? v3() : add(scale(this.rate, 0.75), scale(raw, 0.25));
+    return this.rate;
   }
 
   private chooseTarget(self: SelfState, enemies: Contact[]): Contact | undefined {
@@ -160,7 +172,7 @@ class BaselineBomber implements Controller {
       const ahead = addScaled(target.position, target.velocity, 14);
       const d = sub(ahead, self.position);
       const direction = normalize(v3(d.x, clamp((DIVE_FROM - self.altitude) / 1500, -0.2, 0.2) * hypot(d.x, d.z), d.z));
-      return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction)), 4), throttle: 1, brakes: false };
+      return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction)), { maxG: 4 }), throttle: 1, brakes: false };
     }
 
     // Dive: steer so that a bomb released now would land on the ship.
@@ -173,7 +185,7 @@ class BaselineBomber implements Controller {
     const direction = normalize(sub(point, self.position));
     if (self.altitude < 420) this.phase = 'done'; // too low: break off
     return {
-      ...steer(self, direction, 5), throttle: 0.1, brakes: true,
+      ...steer(self, direction, { maxG: 5 }), throttle: 0.1, brakes: true,
       drop: self.altitude < 850 && length(miss) < (self.altitude < 600 ? 40 : 12),
     };
   }
@@ -184,7 +196,7 @@ class BaselineBomber implements Controller {
     const away = normalize(v3(self.position.x - target.position.x + self.velocity.x * 5, 0, self.position.z - target.position.z + self.velocity.z * 5));
     const weave = sin(obs.time * 1.3) * 0.35;
     const direction = normalize(v3(away.x - away.z * weave, clamp((90 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));
-    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction), 50), 6, seaBias(self, 50)), throttle: 1, brakes: false, drop: false };
+    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction), 50), { maxG: 6, liftBias: seaBias(self, 50) }), throttle: 1, brakes: false, drop: false };
   }
 }
 
@@ -195,7 +207,7 @@ export const baseline: ControllerFactory = ({ type, random }) =>
 export const drone: ControllerFactory = ({ id }) => ({
   update({ self, time }) {
     const h = time * (id % 2 ? 0.06 : -0.06) + id;
-    return { ...steer(self, avoidSea(self, normalize(v3(sin(h), clamp((1500 - self.altitude) / 1000, -0.2, 0.2), -cos(h)))), 3), throttle: 0.7 };
+    return { ...steer(self, avoidSea(self, normalize(v3(sin(h), clamp((1500 - self.altitude) / 1000, -0.2, 0.2), -cos(h)))), { maxG: 3 }), throttle: 0.7 };
   },
 });
 

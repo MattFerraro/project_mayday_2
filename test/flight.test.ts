@@ -48,6 +48,15 @@ describe.each(Object.keys(SPECS) as AircraftType[])('%s', (type) => {
       expect(off).toBeGreaterThan(Math.cos(0.09));
     }
   });
+  it('settles with its wings still after a small or medium heading change', () => {
+    for (const degrees of [0.5, 5, 20]) {
+      const h = (degrees * Math.PI) / 180, target = v3(Math.sin(h), 0, -Math.cos(h));
+      let time = 0, tilt = 0;
+      fly(type, 2000, 115, 14, (o) => { time = o.time; if (time > 9) tilt = Math.max(tilt, Math.abs(o.self.right.y)); return { ...steer(o.self, target), throttle: 1 }; });
+      expect(time).toBeGreaterThan(13);
+      expect(tilt).toBeLessThan(0.02); // about one degree
+    }
+  });
   it('recovers from dives before reaching the sea', () => {
     for (const d of [v3(0, -1, -0.3), v3(1, -1, 0), v3(0, -0.6, 1)]) {
       const a = fly(type, 1200, 110, 40, (o) => ({ ...steer(o.self, avoidSea(o.self, normalize(d))), throttle: 1 }));

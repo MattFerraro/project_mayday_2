@@ -32,7 +32,7 @@ export class HumanPilot implements Controller {
     this.latest = obs;
     const k = (code: string) => (this.keys.has(code) ? 1 : 0);
     this.throttle = clamp(this.throttle + (k('ShiftLeft') + k('KeyR') - k('KeyF') - k('KeyZ')) * obs.dt * 0.8, 0, 1);
-    const auto = steer(obs.self, this.aim, 8);
+    const auto = steer(obs.self, this.aim, { maxG: 8 });
     let { pitch, roll, yaw } = auto;
     let fire = this.fire || !!k('Space');
     if (k('KeyA') || k('KeyD')) roll = k('KeyD') - k('KeyA');

@@ -3,14 +3,23 @@ import type { Command, Contact, SelfState } from '../sim/controller.ts';
 import { GRAVITY, TRIM_ALPHA, airDensity, stallAlpha, stallSpeed, stickPerAlpha, wingSlope } from '../sim/flight.ts';
 import { type Vec3, add, addScaled, clamp, dot, length, normalize, scale, smoothstep, square, sub } from '../sim/math.ts';
 
+const STILL: Vec3 = { x: 0, y: 0, z: 0 };
+
 /**
  * Point the nose along a world-space direction (unit vector) and hold it there. Works out the acceleration needed
  * to turn that way while also carrying the aircraft's weight, then rolls to put lift along it and pulls.
  * Used by the baseline bots, by mouse-aim, and later as the autopilot for LLM pilots.
  *
- * `liftBias` asks for extra upward g; bots raise it near the sea so hard turns never cost height there.
  */
-export function steer(self: SelfState, direction: Vec3, maxG = 7.5, liftBias = 0): Pick<Command, 'pitch' | 'roll' | 'yaw'> {
+export interface SteerOptions {
+  /** Most g to pull. */
+  maxG?: number;
+  /** Extra upward g; bots raise it near the sea so hard turns never cost height there. */
+  liftBias?: number;
+  /** How fast `direction` itself is moving, per second. Without it the nose trails behind a moving target. */
+  rate?: Vec3;
+}
+export function steer(self: SelfState, direction: Vec3, { maxG = 7.5, liftBias = 0, rate = STILL }: SteerOptions = {}): Pick<Command, 'pitch' | 'roll' | 'yaw'> {
   const { spec, omega } = self;
   const speed = Math.max(self.speed, 30);
   const pressure = 0.5 * airDensity(self.altitude) * speed * speed;
@@ -29,8 +38,14 @@ export function steer(self: SelfState, direction: Vec3, maxG = 7.5, liftBias = 0
   const weight = 1 + liftBias;
   const spare = Math.sqrt(Math.max(limit * limit - weight * weight, 0.3));
   const turn = Math.min((off * 3.5 * speed) / GRAVITY, spare);
-  const liftX = (x / side) * turn + self.right.y * weight;
-  const liftY = (y / side) * turn + self.up.y * weight;
+  // Near the target heading, sideways corrections are gentle, because the bank that makes them takes time to build
+  // and to take off again. Then add the g needed to keep up with a direction that is itself moving.
+  const large = smoothstep(0.1, 0.35, off);
+  const rateX = dot(rate, self.right), rateY = dot(rate, self.up);
+  const near = 1 - large;
+  const sideways = clamp(((x * 1.5 + rateX) * speed) / GRAVITY, -spare, spare) * near + (x / side) * turn * large;
+  const liftX = sideways + self.right.y * weight;
+  const liftY = (y / side) * turn + clamp((rateY * speed) / GRAVITY, -spare, spare) * near + self.up.y * weight;
 
   // Nearly weightless demands have no meaningful roll angle, so fade the correction out.
   const rollError = atan2(liftX, liftY) * smoothstep(0.1, 0.6, hypot(liftX, liftY));
@@ -44,9 +59,10 @@ export function steer(self: SelfState, direction: Vec3, maxG = 7.5, liftBias = 0
   const damping = (spec.tailArm / speed / 0.22) * pitchRate;
   const pitch = (alpha - TRIM_ALPHA) * stickPerAlpha(spec) + damping + (pitchRate - omega.x) * 0.45 + (alpha - self.alpha) * 0.8;
 
-  // Rudder: cancel sideslip, and help with the last fraction of a degree.
-  const slip = dot(self.velocity, self.right) / Math.max(speed, 1);
-  const yaw = slip * 1.5 + (off < 0.15 ? x * 4 : 0) + omega.y * 0.4;
+  // Rudder: cancel sideslip, help with the last fraction of a degree, and damp yaw. Too little damping lets the
+  // aircraft fall into a Dutch roll, rocking its wings for ever.
+  const slip = dot(self.velocity, self.right) / speed;
+  const yaw = slip * 1.5 + (off < 0.15 ? x * 4 : 0) + omega.y * 1.5;
   return { pitch: clamp(pitch, -1, 1), roll: clamp(roll, -1, 1), yaw: clamp(yaw, -1, 1) };
 }
 
