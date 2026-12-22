@@ -1,1 +1,26 @@
-[{"file":"21-opus-vs-sonnet.json","title":"Opus 5.6 v Sonnet 5.6, battle 21"}]
+[
+ {
+  "file": "22-sonnet-vs-opus.json",
+  "title": "Sonnet (blue) v Opus (red), battle 22"
+ },
+ {
+  "file": "23-opus-vs-sonnet.json",
+  "title": "Opus (blue) v Sonnet (red), battle 23"
+ },
+ {
+  "file": "21-opus-vs-sonnet.json",
+  "title": "Opus (blue) v Sonnet (red), battle 21"
+ },
+ {
+  "file": "22-opus-vs-sonnet.json",
+  "title": "Opus (blue) v Sonnet (red), battle 22"
+ },
+ {
+  "file": "21-sonnet-vs-opus.json",
+  "title": "Sonnet (blue) v Opus (red), battle 21"
+ },
+ {
+  "file": "23-sonnet-vs-opus.json",
+  "title": "Sonnet (blue) v Opus (red), battle 23"
+ }
+]

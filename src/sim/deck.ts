@@ -108,7 +108,7 @@ export function touchDeck(a: FlightState, spec: AircraftSpec, s: Ship, brakes: b
   for (const [p, cause] of airframe) {
     const l = toShip(s, add(a.position, rotate(a.rotation, p)));
     if (l.x > min.x && l.x < max.x && l.y > min.y && l.y < max.y && l.z > min.z && l.z < max.z) result.crash = 'hit the island';
-    else if (overDeck(deck, l) && l.y < deck.height - 0.1) result.crash = l.y < deck.height - 2.5 || a.velocity.y < -14 ? 'flew into a ship' : cause;
+    else if (overDeck(deck, l) && l.y < deck.height - 0.1) result.crash = l.y < deck.height - 2.5 ? 'flew into a ship' : cause;
   }
   return result;
 }
