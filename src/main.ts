@@ -434,7 +434,7 @@ addEventListener('resize', () => {
   pipeline.resize();
 });
 
-// Links open straight into a battle: /?battle=22-sonnet-vs-opus&t=30, or /?mode=watch&seed=7
+// Links open straight into a battle: /?battle=42-opus-vs-sonnet&t=30, or /?mode=watch&seed=7
 const wanted = params.get('battle')?.replace(/\.json$/, '');
 if (wanted && (await openBattle(wanted, Number(params.get('t')) || 0))) { /* playing */ }
 else if (params.get('mode')) {

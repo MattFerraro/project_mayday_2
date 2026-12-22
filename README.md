@@ -73,7 +73,7 @@ the battle is over.
 
 ## Links
 
-`/?battle=22-sonnet-vs-opus` plays a recorded battle and `&t=30` starts it at minute 30. `/?mode=watch&seed=7` opens any
+`/?battle=42-opus-vs-sonnet` plays a recorded battle and `&t=30` starts it at minute 30. `/?mode=watch&seed=7` opens any
 other mode. Recordings only replay on the engine that made them, so each time a change alters battles the viewer is
 frozen first: `npx vite build --base=/seasons/N/`, copied to `public/seasons/N`, then `SEASON` in
 `src/command/campaign.ts` goes up. Links to old battles are sent to their own season's viewer.
