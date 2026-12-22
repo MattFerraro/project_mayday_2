@@ -161,7 +161,10 @@ export class World {
     if (this.tick % 120 === 0) this.runCaptains();
     if (this.tick % CONTROL_INTERVAL === 0) this.runControllers();
     for (const s of this.ships) moveShip(s, this.time, TICK);
-    for (const a of this.aircraft) if (a.status === 'alive' || a.status === 'falling') this.fly(a);
+    for (const a of this.aircraft) {
+      if (a.status === 'alive' || a.status === 'falling') this.fly(a);
+      else if (a.status === 'hangar') a.position = { ...this.ships[a.deck].position };
+    }
     this.collide();
     this.fireShips();
     this.moveRounds();
@@ -194,7 +197,8 @@ export class World {
       const range = Math.sqrt(dx * dx + dy * dy + dz * dz);
       const list = s.team === a.team ? friends : enemies, limit = s.team === a.team ? 12 : 20;
       if (range > VISUAL_RANGE || (list.length === limit && range >= ranges[list[limit - 1]])) return;
-      if (dx * blind.x + dy * blind.y + dz * blind.z > 0.9 * range) return;
+      // From the hangar the whole deck can be seen.
+      if (a.status !== 'hangar' && dx * blind.x + dy * blind.y + dz * blind.z > 0.9 * range) return;
       ranges[i] = range;
       let k = list.length < limit ? list.length : limit - 1;
       for (; k > 0 && ranges[list[k - 1]] > range; k--) list[k] = list[k - 1];

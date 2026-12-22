@@ -1,7 +1,7 @@
 import type { Captain, Command, Contact, Controller, ControllerFactory, Observation, SelfState, ShipContact } from '../sim/controller.ts';
 import { atan2, cos, hypot, sin } from '../sim/exact.ts';
 import { FLAP_INCIDENCE, GRAVITY, airDensity, aspectRatio, stallSpeed, wingSlope } from '../sim/flight.ts';
-import { type Vec3, add, addScaled, clamp, dot, normalize, scale, sub, v3 } from '../sim/math.ts';
+import { type Vec3, add, addScaled, clamp, dot, normalize, scale, smoothstep, sub, v3 } from '../sim/math.ts';
 import { turnTo } from '../sim/ships.ts';
 import { avoidTraffic, steer } from './autopilot.ts';
 
@@ -33,13 +33,16 @@ export function takeoffRun(self: SelfState, headwind: number): number {
  * Fly a chosen ground track, climb rate and airspeed: attitude controls the path and throttle the speed.
  * Works close to the stall, where pointing the nose is no longer the same as choosing where to go.
  */
-export function flyPath(self: SelfState, wind: Vec3, track: Vec3, climb: number, airspeed: number, maxG = 2.5): Command {
+export function flyPath(self: SelfState, wind: Vec3, track: Vec3, climb: number, airspeed: number, maxG = 1.4): Command {
   const { spec } = self, v = Math.max(self.speed, 25), mass = spec.mass + loadOf(self);
   const pressure = 0.5 * airDensity(self.altitude) * v * v * spec.wingArea;
   const cl = (mass * GRAVITY) / pressure;
   const alpha = cl / wingSlope(spec) - 0.03 - FLAP_INCIDENCE * self.flaps;
   const pitch = clamp(climb / v + alpha + clamp((climb - self.velocity.y) * 0.035, -0.08, 0.08), -0.5, 0.45);
-  const through = normalize(v3(track.x - wind.x, 0, track.z - wind.z));
+  // Turn towards the track a little at a time: a steep bank this slow loses height or stalls.
+  const heading = atan2(self.forward.x, -self.forward.z);
+  const turn = clamp(turnTo(heading, atan2(track.x - wind.x, -(track.z - wind.z))), -0.3, 0.3);
+  const through = v3(sin(heading + turn), 0, -cos(heading + turn));
   const direction = v3(through.x * cos(pitch), sin(pitch), through.z * cos(pitch));
   const drag = pressure * (spec.cd0 + 0.02 * self.gear + 0.05 * self.flaps + (cl * cl) / (Math.PI * aspectRatio(spec) * 0.82));
   const available = Math.min(spec.staticThrust, (0.8 * spec.power) / v) * (0.35 + 0.65 * self.health.engine);
@@ -69,7 +72,11 @@ class CarrierPilot implements Controller {
     if (self.bombs > 0) this.armed = true;
     if (!home) { this.phase = 'mission'; return this.fight(obs); }
     const frame = deckFrame(home, obs.wind);
-    if (self.below) return { raise: self.ready && this.liftClear(obs, home, frame) };
+    if (self.below) {
+      // Take turns: everyone below sees the same empty lift, and it only holds one aircraft.
+      const myTurn = Math.floor(obs.time) % 24 === this.id % 24;
+      return { raise: self.ready && myTurn && this.liftClear(obs, home, frame) };
+    }
     if (self.onDeck >= 0 && this.phase === 'mission') this.phase = 'spotted';
     this.intent = { mode: this.phase, direction: self.forward };
 
@@ -146,7 +153,7 @@ class CarrierPilot implements Controller {
   private climbAway(obs: Observation, frame: DeckFrame, at: Vec3): Command {
     const { self } = obs, clean = stallOf(self, 0);
     const speed = self.speed / clean;
-    if (speed > 1.55 && self.altitude > 110) { this.phase = 'mission'; this.mission = this.renew(); }
+    if (self.altitude > 110 && (speed > 1.5 || (speed > 1.3 && self.altitude > 250))) { this.phase = 'mission'; this.mission = this.renew(); }
     // Build speed first, then climb. Edge to one side to leave the slipstream clear for the next aircraft.
     const climb = clamp((speed - 1.0) * 14, self.altitude < 25 ? 0.5 : 0, 7);
     const track = addScaled(scale(frame.forward, 60), frame.right, at.z < -250 ? (this.id % 2 ? 14 : -14) : 0);
@@ -175,7 +182,7 @@ class CarrierPilot implements Controller {
     const course = normalize(add(scale(frame.right, to.x), scale(frame.forward, -to.z)));
     const track = add(scale(course, near ? 58 : 95), home.velocity);
     const climb = clamp((height - self.altitude) * 0.12, near ? -6 : -12, 6);
-    const command = flyPath(self, obs.wind, track, climb, near ? Math.max(58, stallOf(self, 0) * 1.4) : 100, 3);
+    const command = flyPath(self, obs.wind, track, climb, near ? Math.max(58, stallOf(self, 0) * 1.4) : 100, near ? 1.45 : 2);
     const slow = near && self.speed < 78;
     const path = avoidTraffic(self, obs.contacts.filter((c) => c.onDeck < 0), self.forward);
     const dodge = path === self.forward ? {} : steer(self, path, { maxG: 3 });
@@ -185,7 +192,7 @@ class CarrierPilot implements Controller {
   private approach(obs: Observation, home: ShipContact, frame: DeckFrame, at: Vec3, going: Vec3): Command {
     const { self } = obs, deck = home.spec.flightDeck!;
     if (self.onDeck >= 0) { this.phase = 'stopping'; return this.stop(obs, home, frame, at, going); }
-    const distance = at.z - (deck.wires[2] - 1), above = at.y - deck.height;
+    const distance = at.z - deck.wires[0], above = at.y - deck.height;
     const wanted = 1.9 + SLOPE * Math.max(distance, 0);
     const others = this.neighbours(obs, home, frame);
     const foul = others.some((n) => n.onDeck && n.at.z > -96);
@@ -199,7 +206,7 @@ class CarrierPilot implements Controller {
     const sideways = clamp((CENTRE - at.x) * 0.12 - going.x * 0.2, -7, 7);
     const track = add(add(home.velocity, scale(frame.forward, closing)), scale(frame.right, sideways));
     const climb = clamp(-closing * SLOPE + (Math.min(wanted, 150) - above) * 0.45, -5, 3);
-    return { ...flyPath(self, obs.wind, track, climb, stallOf(self, 1) * 1.2, 2), gear: true, flaps: 1, hook: true, brakes: false, fire: false };
+    return { ...flyPath(self, obs.wind, track, climb, stallOf(self, 1) * 1.2 + 12 * smoothstep(700, 1100, distance), 1.3), gear: true, flaps: 1, hook: true, brakes: false, fire: false };
   }
 
   private goAround(obs: Observation, home: ShipContact, frame: DeckFrame, at: Vec3): Command {
@@ -208,7 +215,7 @@ class CarrierPilot implements Controller {
     const sideways = clamp((-75 - at.x) * 0.3, -10, 10);
     const track = add(add(home.velocity, scale(frame.forward, 35)), scale(frame.right, sideways));
     const speed = self.speed / stallOf(self, 1);
-    return { ...flyPath(self, obs.wind, track, clamp((speed - 1.0) * 22, 0.5, 6), 200, 2), throttle: 1, gear: true, flaps: 1, hook: false, brakes: false, fire: false };
+    return { ...flyPath(self, obs.wind, track, clamp((speed - 1.0) * 22, 0.5, 6), 200), throttle: 1, gear: true, flaps: 1, hook: false, brakes: false, fire: false };
   }
 
   /** Wheels are down: wait for a cable, or go round again if every one was missed. */
