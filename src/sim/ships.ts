@@ -74,12 +74,16 @@ export function createShip(e: ShipEntry, index: number, random: () => number): S
   const spec: ShipSpec = SHIPS[e.type];
   const mount = (offset: Vec3, heavy: boolean): Mount => ({ offset, heavy, ready: random() * 2, error: v3(), reaimAt: 0 });
   const rotation = attitude(e.heading);
-  return {
+  const ship: Ship = {
     id: SHIP_ID + index, team: e.team, type: e.type, spec, position: { ...e.position, y: 0 }, heading: e.heading,
     helm: null, yawRate: ((e.turnRate ?? 0) * Math.PI) / 180, rotation, before: { position: { ...e.position, y: 0 }, rotation }, velocity: scale(rotate(rotation, v3(0, 0, -1)), spec.speed),
     health: 1, sunkAt: Infinity,
     mounts: [...spec.lightGuns.map((g) => mount(g, false)), ...spec.heavyGuns.map((g) => mount(g, true))],
   };
+  // Settle into the swell before anything stands on the deck, or it would jump on the first tick.
+  // Twice, so that the previous pose, used to measure deck motion, is part of the swell too.
+  for (const tick of [-2, -1]) moveShip(ship, tick / 120, 1 / 120);
+  return ship;
 }
 
 /** Difference between two headings, -pi..pi, positive when `to` is clockwise of `from`. */

@@ -63,6 +63,7 @@ class CarrierPilot implements Controller {
   private readonly id: number;
   private armed = false;
   private stillFor = 0;
+  private deckHeading = 0;
 
   constructor(renew: () => Controller, id: number) { this.renew = renew; this.mission = renew(); this.id = id; }
 
@@ -73,6 +74,8 @@ class CarrierPilot implements Controller {
     if (!home) { this.phase = 'mission'; return this.fight(obs); }
     const frame = deckFrame(home, obs.wind);
     if (self.below) {
+      this.phase = 'spotted';
+      this.armed = false;
       // Take turns: everyone below sees the same empty lift, and it only holds one aircraft.
       const myTurn = Math.floor(obs.time) % 24 === this.id % 24;
       return { raise: self.ready && myTurn && this.liftClear(obs, home, frame) };
@@ -124,7 +127,9 @@ class CarrierPilot implements Controller {
   private waitToLaunch(obs: Observation, home: ShipContact, frame: DeckFrame, at: Vec3): Command {
     const { self } = obs, deck = home.spec.flightDeck!;
     const room = at.z + deck.halfLength - 8;
-    const windRight = Math.abs(frame.crosswind) < 4.5 && takeoffRun(self, frame.headwind) * 1.1 < room;
+    const turning = Math.abs(turnTo(this.deckHeading, home.heading)) / obs.dt;
+    this.deckHeading = home.heading;
+    const windRight = turning < 0.006 && Math.abs(frame.crosswind) < 4 && takeoffRun(self, frame.headwind) * 1.1 < room;
     const blocked = this.neighbours(obs, home, frame).some((n) =>
       (n.onDeck && n.at.z < at.z + 1 && n.contact.id !== self.id) || (!n.onDeck && n.at.z < at.z && n.at.z > -210 && Math.abs(n.at.x) < 40 && n.at.y < 60));
     if (windRight && !blocked && !this.someoneLanding(obs, home, frame, 550)) this.phase = 'rolling';
