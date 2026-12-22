@@ -9,7 +9,7 @@ import {
   type Quat, type Vec3, add, addScaled, attitude, distance, dot, length, makeRng, normalize, multiply, rotate, square, sub, unrotate, v3,
 } from './math.ts';
 import {
-  HEAVY_GUN, LIGHT_GUN, type Mount, REPAIR_TIME, SHIP_ID, type Ship, type ShipEntry, createShip, fireGuns, insideShip, moveShip, shipDistance,
+  HEAVY_GUN, LEAD_ERROR, LIGHT_GUN, type Mount, REPAIR_TIME, SHIP_ID, type Ship, type ShipEntry, createShip, fireGuns, insideShip, moveShip, shipDistance, sweep,
 } from './ships.ts';
 import { type AircraftSpec, type AircraftType, COMPONENTS, type Component, SPECS } from './specs.ts';
 
@@ -645,7 +645,8 @@ export class World {
       if (!target) return;
       const flight = best / gun.muzzleSpeed, aim = addScaled(target.position, sub(target.velocity, a.velocity), flight);
       aim.y += 4.905 * flight * flight;
-      const shake = () => (this.random() + this.random() - 1) * 0.017, dir = normalize(sub(aim, mount));
+      const wild = 0.024 * (1 + LEAD_ERROR * sweep(mount, target.position, sub(target.velocity, a.velocity)));
+      const shake = () => (this.random() + this.random() - 1) * wild, dir = normalize(sub(aim, mount));
       const velocity = addScaled(a.velocity, normalize(v3(dir.x + shake(), dir.y + shake(), dir.z + shake())), gun.muzzleSpeed);
       this.rounds.push({ owner: a.id, team: a.team, damage: gun.damage, born: this.time, origin: mount, velocity, position: { ...mount } });
       this.events.push({ kind: 'shot', time: this.time, team: a.team, owner: a.id, origin: mount, velocity });

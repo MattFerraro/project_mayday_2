@@ -91,7 +91,7 @@ export const SPECS = {
       roundsPerSecond: 11, roundsPerGun: 360, muzzleSpeed: 870, damage: 1, convergence: 300,
     },
     bombs: { count: 1, mass: 450 }, hasDiveBrakes: true,
-    turrets: [{ position: v3(0, 1.0, 1.9), facing: v3(0, 0.45, 0.89), arc: 0.45, roundsPerSecond: 16, muzzleSpeed: 820, damage: 0.55, range: 420 }],
+    turrets: [{ position: v3(0, 1.0, 1.9), facing: v3(0, 0.45, 0.89), arc: 0.45, roundsPerSecond: 16, muzzleSpeed: 820, damage: 0.28, range: 400 }],
     hull: singleEngineHull(12.66, 6.1, 0.8),
   },
 } satisfies Record<string, AircraftSpec>;

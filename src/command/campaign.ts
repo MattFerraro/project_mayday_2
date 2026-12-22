@@ -13,7 +13,7 @@ import { RULES, Staff } from './staff.ts';
  * Recordings only replay on the engine that made them. When a change alters battles, the old viewer is frozen under
  * public/seasons/<n> with its recordings, and this number goes up.
  */
-export const SEASON = 1;
+export const SEASON = 2;
 
 export interface Setup { seed: number; carriers: number; /** Per carrier. */ fighters: number; bombers: number; minutes: number; /** See RULES in staff.ts; missing means 1. */ rules?: number }
 export const DEFAULT_SETUP: Omit<Setup, 'seed'> = { carriers: 2, fighters: 14, bombers: 22, minutes: 100, rules: RULES };

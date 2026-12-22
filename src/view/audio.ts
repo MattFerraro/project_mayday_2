@@ -1,6 +1,33 @@
 import type { World } from '../sim/world.ts';
 import * as THREE from 'three';
 
+const MUSIC = 'mayday.music';
+
+/** Background music, if there is a file for it (public/music/war_theme.mp3, which is not in the repository). */
+export class Music {
+  private readonly track = new Audio(`${import.meta.env.BASE_URL}music/war_theme.mp3`);
+  private wanted = localStorage.getItem(MUSIC) !== 'off';
+  private silenced = false;
+  constructor() {
+    this.track.loop = true;
+    this.track.volume = 0.32;
+    // Browsers only allow sound after the first click or key press.
+    const first = () => { this.play(); removeEventListener('pointerdown', first); removeEventListener('keydown', first); };
+    addEventListener('pointerdown', first);
+    addEventListener('keydown', first);
+  }
+  get playing(): boolean { return !this.track.paused; }
+  private play(): void { if (this.wanted && !this.silenced) void this.track.play().catch(() => { /* no such file, or not allowed yet */ }); }
+  /** Turn the music on or off, and remember the choice. */
+  toggle(): void {
+    this.wanted = !this.wanted;
+    localStorage.setItem(MUSIC, this.wanted ? 'on' : 'off');
+    if (this.wanted) this.play(); else this.track.pause();
+  }
+  /** Follows the general mute, without changing the choice above. */
+  silence(on: boolean): void { this.silenced = on; if (on) this.track.pause(); else this.play(); }
+}
+
 /** Small synthesised soundscape: engine, wind, guns and explosions. */
 export class Sound {
   private context: AudioContext | null = null;

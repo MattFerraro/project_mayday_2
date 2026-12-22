@@ -3,6 +3,7 @@ import { deckFrame, paddles } from '../bots/carrier.ts';
 import { leadPoint } from '../bots/baseline.ts';
 import { distance, v3 } from '../sim/math.ts';
 import { type Aircraft, type World, bombPosition } from '../sim/world.ts';
+import type { Team } from '../sim/controller.ts';
 import { TEAM_COLORS } from './battleView.ts';
 import type { HumanPilot } from './human.ts';
 
@@ -29,7 +30,7 @@ export class Hud {
     g.fillText(s, x, y);
   }
 
-  draw(world: World, camera: THREE.PerspectiveCamera, focus: Aircraft, human: HumanPilot | null, visible: boolean): void {
+  draw(world: World, camera: THREE.PerspectiveCamera, focus: Aircraft, human: HumanPilot | null, visible: boolean, fog: Team | null = null): void {
     const ratio = Math.min(devicePixelRatio, 2), g = this.g;
     if (this.canvas.width !== Math.round(innerWidth * ratio) || this.canvas.height !== Math.round(innerHeight * ratio)) {
       this.canvas.width = Math.round(innerWidth * ratio);
@@ -40,21 +41,23 @@ export class Hud {
     if (!visible) return;
     g.shadowColor = 'rgba(5,15,28,.75)';
     g.shadowBlur = 5;
-    this.markers(world, camera, focus, human);
+    this.markers(world, camera, focus, human, fog);
     if (human && focus.status === 'alive') this.sight(world, camera, focus, human);
     this.instruments(world, focus, human);
     if (human?.latest && focus.status !== 'falling') this.deckAdvice(focus, human);
     g.shadowBlur = 0;
   }
 
-  private markers(world: World, camera: THREE.PerspectiveCamera, focus: Aircraft, human: HumanPilot | null): void {
+  private markers(world: World, camera: THREE.PerspectiveCamera, focus: Aircraft, human: HumanPilot | null, fog: Team | null): void {
     const g = this.g;
+    // An admiral sees enemies only where one of their own aircraft could.
+    const hidden = (at: { x: number; y: number; z: number }, range: number) => fog !== null && !world.aircraft.some((a) => a.team === fog && a.status === 'alive' && distance(a.position, at) < range);
     // A pilot only gets markers for what the aircraft can actually see; a spectator sees everyone.
     const seen = human && focus.status === 'alive' ? new Set(human.latest?.contacts.map((c) => c.id)) : null;
     const crowded = world.aircraft.length > 60;
     let nearest: Aircraft | null = null, nearestRange = Infinity;
     for (const a of world.aircraft) {
-      if (a.id === focus.id || a.status !== 'alive' || a.deck >= 0 || (seen && !seen.has(a.id))) continue;
+      if (a.id === focus.id || a.status !== 'alive' || a.deck >= 0 || (seen && !seen.has(a.id)) || (a.team !== fog && hidden(a.position, 12000))) continue;
       const range = distance(a.position, focus.position);
       if (a.team !== focus.team && range < nearestRange) { nearest = a; nearestRange = range; }
       const reach = camera.position.distanceTo(a.position as THREE.Vector3);
@@ -71,7 +74,7 @@ export class Hud {
       g.globalAlpha = 1;
     }
     for (const s of world.ships) {
-      if (s.health <= 0 || camera.position.distanceTo(s.position as THREE.Vector3) < 900) continue;
+      if (s.health <= 0 || camera.position.distanceTo(s.position as THREE.Vector3) < 900 || (s.team !== fog && hidden(s.position, 20000))) continue;
       const p = this.project(v3(s.position.x, s.spec.deck + 45, s.position.z), camera);
       if (!p.ahead) continue;
       const w = s.type === 'carrier' ? 54 : 26;

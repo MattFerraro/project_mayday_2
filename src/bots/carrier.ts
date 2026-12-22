@@ -54,6 +54,9 @@ interface Intent { mode: string; direction: Vec3 }
 type Phase = 'spotted' | 'rolling' | 'climbing' | 'mission' | 'returning' | 'groove' | 'waveoff' | 'stopping' | 'taxiing';
 const CENTRE = -2; // a little to port, away from the island
 const SLOPE = 0.075;
+/** Where to turn in, metres astern, and seconds to leave behind the aircraft ahead so that it can stop and clear the deck. */
+const GATE = 1300;
+const INTERVAL = 32;
 
 export class CarrierPilot implements Controller {
   intent: Intent = { mode: 'spotted', direction: v3() };
@@ -185,26 +188,37 @@ export class CarrierPilot implements Controller {
     const { self } = obs;
     const near = hypot(at.x, at.z) < 3500;
     const aligned = dot(normalize(v3(self.velocity.x, 0, self.velocity.z)), frame.forward) > 0.8;
-    const ahead = this.neighbours(obs, home, frame).filter((n) => !n.onDeck && n.at.z > -150 && n.at.z < at.z + 50 && Math.abs(n.at.x) < 220 && n.at.y < 170);
-    const clear = !ahead.some((n) => at.z - n.at.z < 720) && !home.holes.some((h) => Math.abs(h.x - CENTRE) < 8);
-    if (clear && aligned && at.z > 900 && at.z < 2600 && Math.abs(at.x - CENTRE) < 200 && self.altitude < 230) this.phase = 'groove';
+    // Work out the landing schedule the way everyone else in the circuit will: those already on final approach first,
+    // then by aircraft number, each a safe interval apart. Leave the holding circle in time for one's own slot.
+    // (Going by who is closest fails: that changes as they circle, and everyone gives way to everyone.)
+    const others = this.neighbours(obs, home, frame).filter((n) => !n.onDeck && n.at.y < 900 && hypot(n.at.x, n.at.z) < 4500 && (n.at.z > 0 || n.at.y > 160));
+    const final = (n: { at: Vec3; going: Vec3 }) => n.at.z > -100 && Math.abs(n.at.x) < 260 && n.at.y < 230 && n.going.z < -5 && n.at.z < GATE + 1300;
+    // Seconds to touchdown from final approach, which is fast at first and slow over the last 800 m.
+    const remaining = (z: number) => Math.min(z, 800) / 20 + Math.max(0, z - 800) / 33;
+    const arrival = (p: Vec3) => Math.max(hypot(p.x - CENTRE, p.z - GATE) / 52, (p.y - 150) / 7) + remaining(GATE) + 10;
+    let slot = 0;
+    for (const n of others) if (final(n)) slot = Math.max(slot, remaining(n.at.z) + INTERVAL);
+    for (const n of others.filter((o) => !final(o) && o.contact.id < self.id).sort((p, q) => p.contact.id - q.contact.id)) slot = Math.max(slot, arrival(n.at)) + INTERVAL;
+    const clear = arrival(at) >= slot && !home.holes.some((h) => Math.abs(h.x - CENTRE) < 8);
+    if (clear && aligned && at.z > 800 && at.z < 2600 && Math.abs(at.x - CENTRE) < 200 && self.altitude < 230) this.phase = 'groove';
 
+    // Further out, cruise: the last few metres a second cost far more fuel than they are worth.
     const far = hypot(at.x, at.z) > 6000;
     let point: Vec3, height = far ? 1100 : 135;
     if (!clear && at.z > 500) {
       // Hold: circle to port of the ship's wake, stacked so that two holding aircraft do not meet.
-      const c = v3(-1300, 0, 1900), out = normalize(v3(at.x - c.x, 0, at.z - c.z));
+      const c = v3(-1150, 0, GATE + 250), out = normalize(v3(at.x - c.x, 0, at.z - c.z));
       const wide = 520 + (this.id % 3) * 130;
       point = add(add(c, scale(out, wide)), v3(-out.z * 500, 0, out.x * 500));
       height = 220 + (this.id % 14) * 42;
-    } else if (at.z < 1700 && !(aligned && at.z > 900 && Math.abs(at.x) < 300)) point = v3(-1100, 0, Math.min(at.z + 900, 2500));
-    else if (Math.abs(at.x) > 300) point = v3(CENTRE, 0, Math.min(at.z + 300, 2300));
+    } else if (at.z < GATE && !(aligned && at.z > 800 && Math.abs(at.x) < 300)) point = v3(-900, 0, Math.min(at.z + 800, GATE + 700));
+    else if (Math.abs(at.x) > 300) point = v3(CENTRE, 0, Math.min(at.z + 150, GATE + 900));
     else point = v3(CENTRE, 0, at.z - 700);
     const to = v3(point.x - at.x, 0, point.z - at.z);
     const course = normalize(add(scale(frame.right, to.x), scale(frame.forward, -to.z)));
-    const track = add(scale(course, near ? 58 : 95), home.velocity);
-    const climb = clamp((height - self.altitude) * 0.12, near ? -6 : -12, 6);
-    const command = flyPath(self, obs.wind, track, climb, near ? Math.max(58, stallOf(self, 0) * 1.4) : 100, near ? 1.45 : 2);
+    const track = add(scale(course, near ? 58 : 84), home.velocity);
+    const climb = clamp((height - self.altitude) * 0.12, near ? -8 : -12, 6);
+    const command = flyPath(self, obs.wind, track, climb, near ? Math.max(58, stallOf(self, 0) * 1.4) : 84, near ? 1.45 : 2);
     const slow = near && self.speed < 78;
     const path = avoidTraffic(self, obs.contacts.filter((c) => c.onDeck < 0), self.forward);
     const dodge = path === self.forward ? {} : steer(self, path, { maxG: 3 });
@@ -218,9 +232,9 @@ export class CarrierPilot implements Controller {
     const wanted = 1.9 + SLOPE * Math.max(distance, 0);
     const others = this.neighbours(obs, home, frame);
     const foul = others.some((n) => n.onDeck && n.at.z > -96);
-    const crowded = others.some((n) => !n.onDeck && n.at.z < at.z && n.at.z > -60 && at.z - n.at.z < 450 && Math.abs(n.at.x) < 120 && n.at.y < 150);
+    const crowded = others.some((n) => !n.onDeck && n.at.z < at.z && n.at.z > -60 && at.z - n.at.z < 260 && Math.abs(n.at.x) < 120 && n.at.y < 150);
     const offLine = distance < 120 && distance > 25 && (Math.abs(at.x - CENTRE) > 5 || Math.abs(above - wanted) > 5);
-    if ((foul && distance < 420) || (crowded && distance > 200) || offLine || distance < -60 || Math.abs(frame.crosswind) > 6 && distance < 800) {
+    if ((foul && distance < 300) || (crowded && distance > 200) || offLine || distance < -60 || Math.abs(frame.crosswind) > 6 && distance < 800) {
       this.phase = 'waveoff';
       return this.goAround(obs, home, frame, at);
     }

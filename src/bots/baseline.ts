@@ -152,6 +152,8 @@ class BaselineFighter implements Controller {
 }
 
 const DIVE_FROM = 3000;
+/** Distance at which a ship's guns stop mattering. */
+export const CLEAR = 6500;
 /** Flies to a point above the most valuable enemy ship, dives, bombs, then fights its way home. */
 class BaselineBomber implements Controller {
   private phase: 'approach' | 'dive' | 'done' = 'approach';
@@ -185,16 +187,16 @@ class BaselineBomber implements Controller {
     const miss = v3(ship.x - landing.x, 0, ship.z - landing.z);
     const point = addScaled(v3(ship.x, 12 + 4.905 * fall * fall, ship.z), miss, 1.2);
     const direction = avoidTraffic(self, obs.contacts, normalize(sub(point, self.position)));
-    if (self.altitude < 480) this.phase = 'done'; // too low: break off
+    if (self.altitude < 560) this.phase = 'done'; // too low: break off
     return {
       ...steer(self, direction, { maxG: 5 }), throttle: 0.1, brakes: true,
-      drop: self.altitude < 850 && length(miss) < (self.altitude < 600 ? 40 : 12),
+      drop: self.altitude < 950 && length(miss) < (self.altitude < 700 ? 40 : 12),
     };
   }
 
   private egress(obs: Observation, target: ShipContact): Command {
     const { self } = obs;
-    if (target.range > 5000) return { ...this.fallback.update(obs), brakes: false, drop: false };
+    if (target.range > CLEAR) return { ...this.fallback.update(obs), brakes: false, drop: false };
     const away = normalize(v3(self.position.x - target.position.x + self.velocity.x * 5, 0, self.position.z - target.position.z + self.velocity.z * 5));
     const weave = sin(obs.time * 1.3) * 0.35;
     const direction = normalize(v3(away.x - away.z * weave, clamp((140 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));

@@ -56,3 +56,28 @@ dt { font-weight: 700; min-width: 104px; } dd { opacity: .85; }
 #battles a { display: grid; grid-template-columns: 1fr auto; gap: 16px; padding: 6px 14px; color: var(--ink); text-decoration: none; border-left: 3px solid rgba(243, 239, 226, .25); }
 #battles a:hover, #battles a:focus-visible { background: rgba(243, 239, 226, .12); border-color: var(--signal); }
 #battles a span { opacity: .75; }
+#fleet.commanding canvas { pointer-events: auto; cursor: crosshair; }
+#fleet.commanding article { display: none; }
+#fleet.commanding.large { right: 420px; grid-template-columns: 1fr; }
+#desk { position: fixed; top: 62px; right: 20px; bottom: 90px; width: 385px; overflow: auto; padding: 14px 16px; background: rgba(8, 22, 38, .86); font-size: 16px; line-height: 1.4; }
+#desk[hidden], #desk [hidden] { display: none !important; }
+#desk table { width: 100%; border-collapse: collapse; margin-bottom: 6px; }
+#desk th { text-align: left; font-weight: 600; opacity: .7; }
+#desk td, #desk th { padding: 2px 6px 2px 0; }
+#desk .warn, #desk .urgent { color: var(--signal); }
+#desk button { font-size: 16px; font-weight: 600; height: 34px; padding: 0 12px; color: var(--ink); background: rgba(243, 239, 226, .16); }
+#desk button:hover { background: rgba(243, 239, 226, .3); }
+#desk button[aria-pressed=true], #desk [data-part=send] { color: var(--deep); background: var(--signal); }
+#desk .tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin: 12px 0; }
+#desk .fields { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+#desk .fields label { display: grid; gap: 3px; }
+#desk .fields input { width: 104px; height: 34px; font-size: 16px; }
+#desk [data-part=help] { margin: 10px 0; }
+#desk ul, #desk ol { list-style: none; padding: 0; }
+#desk ul li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 4px 0; }
+#desk ul button { height: 28px; }
+#desk ol { margin-top: 12px; border-top: 1px solid rgba(243, 239, 226, .25); }
+#desk ol li { padding: 5px 0; }
+#desk ol time { opacity: .65; margin-right: 8px; }
+#desk [data-part=thinking] { color: var(--signal); font-weight: 600; }
+body:has(#desk:not([hidden])) #feed { display: none; }

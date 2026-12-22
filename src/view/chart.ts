@@ -1,3 +1,4 @@
+import type { Aim } from './command.ts';
 import type { Staff } from '../command/staff.ts';
 import type { Team } from '../sim/controller.ts';
 import { RADAR, type World } from '../sim/world.ts';
@@ -10,8 +11,22 @@ export class Chart {
   private readonly canvas: HTMLCanvasElement;
   private trails = new Map<number, { x: number; z: number }[]>();
   private trailAt = 0;
+  /** Set to one team to show only what that team knows. */
+  side: Team | null = null;
+  aim: Aim | null = null;
+  private frame = { cx: 0, cz: 0, k: 1, w: 1, h: 1 };
   constructor(canvas: HTMLCanvasElement) { this.canvas = canvas; }
   reset(): void { this.trails.clear(); this.trailAt = 0; }
+
+  /** Where a pointer position on the page is, relative to the side's flagship, and the enemy contact under it. */
+  locate(event: { clientX: number; clientY: number }, world: World, staff: Record<Team, Staff>): { bearing: number; distance: number; contact: string | null } | null {
+    const box = this.canvas.getBoundingClientRect(), f = this.frame, flag = world.ships.find((s) => s.team === this.side && s.type === 'carrier' && s.health > 0);
+    if (!flag || !this.side) return null;
+    const x = f.cx + (event.clientX - box.left - f.w / 2) / f.k, z = f.cz + (event.clientY - box.top - f.h / 2) / f.k;
+    const dx = x - flag.position.x, dz = z - flag.position.z;
+    const contact = staff[this.side].tracks.find((t) => Math.hypot(t.at.x - x, t.at.z - z) * f.k < 18);
+    return { bearing: ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360, distance: Math.hypot(dx, dz) / 1000, contact: contact?.name ?? null };
+  }
 
   draw(world: World, staff: Record<Team, Staff>, focus: number): void {
     const c = this.canvas, ratio = Math.min(devicePixelRatio, 2), w = c.clientWidth, h = c.clientHeight, g = c.getContext('2d')!;
@@ -20,10 +35,14 @@ export class Chart {
     g.setTransform(ratio, 0, 0, ratio, 0, 0);
     g.clearRect(0, 0, w, h);
     // Fit both fleets, with room around them.
-    const big = w > 500, xs = world.ships.map((s) => s.position.x), zs = world.ships.map((s) => s.position.z);
+    const side = this.side, known = side ? staff[side].tracks.map((t) => t.at) : [];
+    const mine = world.ships.filter((s) => !side || s.team === side).map((s) => s.position);
+    const fit = [...mine, ...known], big = w > 500, xs = fit.map((s) => s.x), zs = fit.map((s) => s.z);
     const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
-    const span = Math.max(Math.max(...xs) - Math.min(...xs), (Math.max(...zs) - Math.min(...zs)) * (w / h), 40000) * 1.35;
-    const k = w / span, at = (p: { x: number; z: number }) => [w / 2 + (p.x - cx) * k, h / 2 + (p.z - cz) * k] as const;
+    const span = Math.max(Math.max(...xs) - Math.min(...xs), (Math.max(...zs) - Math.min(...zs)) * (w / h), side ? 175000 * Math.max(1, w / h) : 40000) * 1.35;
+    const k = w / (side ? Math.max(span / 1.35, 0) * 1.2 : span);
+    this.frame = { cx, cz, k, w, h };
+    const at = (p: { x: number; z: number }) => [w / 2 + (p.x - cx) * k, h / 2 + (p.z - cz) * k] as const;
 
     g.lineWidth = 1;
     g.strokeStyle = 'rgba(243,239,226,.10)';
@@ -37,7 +56,9 @@ export class Chart {
       this.trailAt = world.time + 30;
       for (const s of world.ships) if (s.type === 'carrier' && s.health > 0) this.trails.set(s.id, [...(this.trails.get(s.id) ?? []), { x: s.position.x, z: s.position.z }]);
     }
+    if (this.aim && side) this.sketch(g, world, at, k);
     for (const s of world.ships) {
+      if (side && s.team !== side) continue;
       const [x, y] = at(s.position), color = TEAM_COLORS[s.team];
       const trail = this.trails.get(s.id);
       if (trail) { g.strokeStyle = color; g.globalAlpha = 0.35; g.beginPath(); trail.forEach((p, i) => { const [a, b] = at(p); if (i) g.lineTo(a, b); else g.moveTo(a, b); }); g.stroke(); g.globalAlpha = 1; }
@@ -49,7 +70,7 @@ export class Chart {
       g.restore();
     }
     for (const a of world.aircraft) {
-      if (a.status !== 'alive' || a.deck >= 0) continue;
+      if (a.status !== 'alive' || a.deck >= 0 || (side && a.team !== side)) continue;
       const [x, y] = at(a.position);
       g.fillStyle = TEAM_COLORS[a.team];
       g.globalAlpha = 0.9;
@@ -59,15 +80,37 @@ export class Chart {
       g.globalAlpha = 1;
     }
     // What each side believes: dashed boxes in the colour of the side that made the report.
-    for (const team of ['red', 'blue'] as const) for (const t of staff[team].tracks) {
+    if (side) for (const r of staff[side].raids) {
+      const [x, y] = at(r.at);
+      g.fillStyle = '#ffd36b';
+      g.beginPath(); g.arc(x, y, 3 + Math.sqrt(r.count) * 1.6, 0, 7); g.globalAlpha = 0.75; g.fill(); g.globalAlpha = 1;
+      if (big) { g.textAlign = 'left'; g.fillText(`radar: ${r.count}`, x + 12, y + 4); }
+    }
+    for (const team of ['red', 'blue'] as const) for (const t of side && side !== team ? [] : staff[team].tracks) {
       const [x, y] = at(t.at), age = (world.time - t.seen) / 60;
       g.strokeStyle = TEAM_COLORS[team];
       g.setLineDash([4, 3]);
       g.globalAlpha = Math.max(0.35, 1 - age / 20);
       g.strokeRect(x - 11, y - 11, 22, 22);
       g.setLineDash([]);
-      if (big) { g.fillStyle = TEAM_COLORS[team]; g.textAlign = 'left'; g.fillText(`${team === 'red' ? 'Red' : 'Blue'} plot, ${age < 1 ? 'fresh' : `${Math.round(age)} min old`}`, x + 15, y + (team === 'red' ? -4 : 10)); }
+      if (big) { g.fillStyle = TEAM_COLORS[team]; g.textAlign = 'left'; g.fillText(`${side ? `${t.name}: ${t.carriers} carriers, ${t.escorts} escorts` : `${team === 'red' ? 'Red' : 'Blue'} plot`}, ${age < 1 ? 'fresh' : `${Math.round(age)} min old`}`, x + 15, y + (team === 'red' ? -4 : 10)); }
       g.globalAlpha = 1;
     }
+  }
+
+  /** The order being aimed: a search fan, a strike's track, or a new heading. */
+  private sketch(g: CanvasRenderingContext2D, world: World, at: (p: { x: number; z: number }) => readonly [number, number], k: number): void {
+    const flag = world.ships.find((s) => s.team === this.side && s.type === 'carrier' && s.health > 0), a = this.aim;
+    if (!flag || !a) return;
+    const [x, y] = at(flag.position), r = a.distance * 1000 * k, up = (a.bearing * Math.PI) / 180 - Math.PI / 2, half = (a.arc * Math.PI) / 360;
+    g.strokeStyle = '#f3efe2';
+    g.fillStyle = 'rgba(243,239,226,.10)';
+    g.beginPath();
+    if (a.kind === 'search') { g.moveTo(x, y); g.arc(x, y, r, up - half, up + half); g.closePath(); g.fill(); }
+    else { g.moveTo(x, y); g.lineTo(x + Math.cos(up) * r, y + Math.sin(up) * r); }
+    g.stroke();
+    g.fillStyle = '#f3efe2';
+    g.textAlign = 'left';
+    g.fillText(a.kind === 'steer' ? `heading ${Math.round(a.bearing)}` : `bearing ${Math.round(a.bearing)}, ${Math.round(a.distance)} km`, x + Math.cos(up) * r + 12, y + Math.sin(up) * r);
   }
 }

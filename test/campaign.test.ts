@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Campaign, DEFAULT_SETUP, Replay, campaignWorld } from '../src/command/campaign.ts';
-import { checkDecision } from '../src/command/orders.ts';
+import { LiveCampaign } from '../src/command/live.ts';
+import { type Report, checkDecision } from '../src/command/orders.ts';
 import { ScriptedAdmiral } from '../src/command/scripted.ts';
 import type { SimEvent } from '../src/sim/world.ts';
 
@@ -39,6 +40,23 @@ describe('campaigns', () => {
       if (left) together = events.filter((e) => e.kind === 'takeoff').length;
     }
     expect(together).toBeGreaterThanOrEqual(11);
+  }, 60000);
+  it('fought by hand against a slow-thinking admiral replay exactly too', async () => {
+    const slow = (b: { bearing: number }) => { const a = new ScriptedAdmiral(b.bearing); return { name: 'slow', decide: async (r: Report) => { await new Promise((done) => setTimeout(done, 2)); return a.decide(r); } }; };
+    const live = new LiveCampaign({ ...setup, minutes: 8 }, { red: slow });
+    let stopped = 0;
+    while (!live.world.result) {
+      live.before();
+      if (live.thinking) { stopped++; await new Promise((done) => setTimeout(done, 1)); continue; }
+      live.world.step();
+      if (live.world.tick === 700) live.order('blue', { do: 'patrol', fighters: 3 });
+      if (live.world.tick === 9001) live.order('blue', { do: 'search', aircraft: 3, bearing: 40, arc: 60, distance_km: 50 });
+    }
+    expect(stopped).toBeGreaterThan(0);
+    expect(live.recording.decisions.filter((d) => d.team === 'blue')).toHaveLength(2);
+    const r = new Replay(JSON.parse(JSON.stringify(live.recording)));
+    while (!r.world.result) { r.before(); r.world.step(); }
+    expect(fingerprint(r.world)).toBe(fingerprint(live.world));
   }, 60000);
   it('ignore orders that make no sense', () => {
     const { decision, problems } = checkDecision({ orders: [{ do: 'patrol', fighters: 4 }, { do: 'strike' }, 'attack!', { do: 'steer', heading: 'north' }], wake_minutes: 'soon' });

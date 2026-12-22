@@ -18,6 +18,24 @@
   <article class="blue"><h3><span data-name="blue"></span> <time data-time="blue"></time></h3><p data-note="blue"></p></article>
   <article class="red"><h3><span data-name="red"></span> <time data-time="red"></time></h3><p data-note="red"></p></article>
 </section>
+<section id="desk" hidden aria-label="Your orders">
+  <p data-part="thinking" aria-live="polite"></p>
+  <div class="tools" role="group" aria-label="Time"><button type="button" data-speed="0">Pause</button><button type="button" data-speed="1">1×</button><button type="button" data-speed="8">8×</button><button type="button" data-speed="30">30×</button></div>
+  <table><thead><tr><th>Ship</th><th>Hull</th><th>Deck</th><th>Ready</th><th>Rearming</th></tr></thead><tbody data-part="carriers"></tbody></table>
+  <p data-part="wind"></p>
+  <div class="tools"><button type="button" data-tool="search">Search</button><button type="button" data-tool="strike">Strike</button><button type="button" data-tool="patrol">Patrol</button><button type="button" data-tool="steer">Steer</button></div>
+  <div class="fields">
+    <label data-for="search">Scouts <input type="number" name="scouts" min="1" max="16" value="6"></label>
+    <label data-for="search">Arc, degrees <input type="number" name="arc" min="10" max="360" step="10" value="90"></label>
+    <label data-for="strike">Bombers <input type="number" name="bombers" min="0" max="44" value="36"></label>
+    <label data-for="strike patrol">Fighters <input type="number" name="fighters" min="0" max="28" value="8"></label>
+    <label data-for="strike">Form up, minutes <input type="number" name="wait" min="0" max="25" value="14"></label>
+    <button type="button" data-part="send" data-for="patrol">Launch patrol</button>
+  </div>
+  <p data-part="help"></p>
+  <ul data-part="operations"></ul>
+  <ol data-part="log" aria-live="polite"></ol>
+</section>
 <main id="menu">
   <h1>Mayday</h1>
   <form id="setup">
@@ -29,11 +47,13 @@
       <label><input type="radio" name="mode" value="launch"><b>Take off</b><i>First in line on a crowded carrier deck</i></label>
       <label><input type="radio" name="mode" value="landing"><b>Landing</b><i>On approach with the hook down, 1,400 m to go</i></label>
       <label><input type="radio" name="mode" value="deck"><b>Flight deck</b><i>Watch 14 aircraft launch, land and rearm</i></label>
-      <label><input type="radio" name="mode" value="fleet"><b>Admirals</b><i>AI admirals search, launch and strike across 80 km of ocean</i></label>
+      <label><input type="radio" name="mode" value="fleet"><b>Watch admirals</b><i>Two scripted admirals hunt each other across the ocean</i></label>
+      <label><input type="radio" name="mode" value="command"><b>Be the admiral</b><i>Find their carriers before they find yours</i></label>
       <label><input type="radio" name="mode" value="watch"><b>Big brawl</b><i>120 aircraft already in the air</i></label>
     </fieldset>
     <div class="row">
       <label>Your aircraft <select name="type"><option value="wildcat">Wildcat</option><option value="zero">Zero</option><option value="dauntless">Dauntless</option></select></label>
+      <label>Enemy admiral <select name="opponent"><option value="scripted">Scripted</option><option value="claude-sonnet-5-6">Sonnet 5.6</option><option value="claude-opus-5-6">Opus 5.6</option></select></label>
       <label>Battle number <input name="seed" type="number" min="1" value="1"></label>
       <button type="submit">Take off</button>
     </div>
@@ -52,8 +72,9 @@
     <div><dt>C</dt><dd>hold to look behind</dd></div>
     <div><dt>[ ]</dt><dd>watch another aircraft</dd></div>
     <div><dt>0, 1 to 5</dt><dd>automatic or fixed speed when watching</dd></div>
-    <div><dt>N</dt><dd>large chart</dd></div>
+    <div><dt>N</dt><dd>chart or battle view</dd></div>
     <div><dt>P, H, M</dt><dd>pause, hide display, mute</dd></div>
+    <div><dt>U</dt><dd>music on or off</dd></div>
   </dl>
 </main>
 <section id="joystick" hidden aria-label="Joystick setup">

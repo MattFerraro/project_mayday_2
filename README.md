@@ -62,7 +62,14 @@ given rather than `Math.random`, or the match will not replay.
 ## Not built yet
 
 A sandbox for model-written controllers, tournaments, live LLM pilots, radio and generals, saved recordings of
-human-flown matches, torpedoes, humans as admirals. Clouds are scenery only: pilots can see through them.
+human-flown matches, torpedoes. Clouds are scenery only: pilots can see through them.
+
+## Commanding a fleet yourself
+
+"Be the admiral" in the menu, or `/?mode=command&seed=31&opponent=claude-opus-5-6`. Opponents that are Claude models are
+reached through `vite.config.ts`, which runs the `claude` command on this computer, so this works only with
+`npm run dev`. Finished battles are saved to `public/battles` and get a link. You see only what your staff know until
+the battle is over.
 
 ## Links
 

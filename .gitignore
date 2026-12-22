@@ -3,3 +3,5 @@ dist
 .DS_Store
 *.local
 replays/
+# Music stays on this computer: the repository is public and the file has no licence information.
+public/music/

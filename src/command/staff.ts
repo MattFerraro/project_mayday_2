@@ -40,6 +40,8 @@ export class Staff implements Headquarters {
   raids: Raid[] = [];
   /** Why the admiral should be asked now; empty when nothing is pressing. */
   urgent: string[] = [];
+  /** Called with each piece of news as it arrives, for people following along. */
+  onNews: ((text: string, urgent: boolean) => void) | null = null;
   wakeAt = 0;
   private news: string[] = [];
   private outgoing: Transmission[] = [];
@@ -59,6 +61,7 @@ export class Staff implements Headquarters {
   private tell(text: string, urgent = false): void {
     this.news.push(`${Math.floor(this.view!.time / 60)} min: ${text}`);
     if (urgent) this.urgent.push(text);
+    this.onNews?.(text, urgent);
   }
   private get flagship(): ShipContact { return this.view!.ships.find((s) => s.type === 'carrier') ?? this.view!.ships[0]; }
 

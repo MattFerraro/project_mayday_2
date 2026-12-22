@@ -39,27 +39,33 @@ export class ClaudeAdmiral implements Admiral {
     return { orders: [], wake_minutes: 3, note: '(no usable reply)' };
   }
 
-  private ask(question: string): Promise<unknown> {
+  private async ask(question: string): Promise<unknown> {
     this.usage.calls++;
-    return new Promise((resolve, reject) => {
-      const child = spawn('claude', ['-p', '--model', this.model, '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--output-format', 'json', '--system-prompt', this.system], { cwd: EMPTY, stdio: ['pipe', 'pipe', 'pipe'] });
-      let out = '', err = '';
-      const timer = setTimeout(() => child.kill(), 180000);
-      child.stdout.on('data', (d) => { out += d; });
-      child.stderr.on('data', (d) => { err += d; });
-      child.on('error', reject);
-      child.on('close', () => {
-        clearTimeout(timer);
-        try {
-          const r = JSON.parse(out) as { result: string; is_error: boolean; duration_ms: number; total_cost_usd: number; usage: { output_tokens: number } };
-          if (r.is_error) throw new Error(r.result);
-          this.usage.seconds += r.duration_ms / 1000;
-          this.usage.outputTokens += r.usage?.output_tokens ?? 0;
-          this.usage.listPriceUsd += r.total_cost_usd ?? 0;
-          resolve(parseDecision(r.result));
-        } catch (e) { reject(new Error(`${(e as Error).message} ${err.slice(0, 200)}`)); }
-      });
-      child.stdin.end(question);
-    });
+    const { answer, seconds, outputTokens, usd } = await askClaude(this.model, this.system, question);
+    this.usage.seconds += seconds;
+    this.usage.outputTokens += outputTokens;
+    this.usage.listPriceUsd += usd;
+    return answer;
   }
+}
+
+/** One question to one model, with no tools and no memory. */
+export function askClaude(model: string, system: string, question: string): Promise<{ answer: unknown; seconds: number; outputTokens: number; usd: number }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('claude', ['-p', '--model', model, '--tools', '', '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--output-format', 'json', '--system-prompt', system], { cwd: EMPTY, stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '', err = '';
+    const timer = setTimeout(() => child.kill(), 180000);
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      try {
+        const r = JSON.parse(out) as { result: string; is_error: boolean; duration_ms: number; total_cost_usd: number; usage?: { output_tokens: number } };
+        if (r.is_error) throw new Error(r.result);
+        resolve({ answer: parseDecision(r.result), seconds: r.duration_ms / 1000, outputTokens: r.usage?.output_tokens ?? 0, usd: r.total_cost_usd ?? 0 });
+      } catch (e) { reject(new Error(`${(e as Error).message} ${err.slice(0, 200)}`)); }
+    });
+    child.stdin.end(question);
+  });
 }

@@ -134,6 +134,13 @@ export interface GunneryActions {
   flak(origin: Vec3, burst: Vec3, delay: number): void;
 }
 
+/** How much worse the aim gets when a target sweeps across the gunner's view, at some radians per second. */
+export const LEAD_ERROR = 12;
+export const sweep = (from: Vec3, at: Vec3, velocity: Vec3): number => {
+  const d = sub(at, from), r2 = Math.max(d.x * d.x + d.y * d.y + d.z * d.z, 1), along = (d.x * velocity.x + d.y * velocity.y + d.z * velocity.z) / r2;
+  return length(addScaled(velocity, d, -along)) / Math.sqrt(r2);
+};
+
 /** Every gun mount picks its own target, leads it imperfectly and fires. */
 export function fireGuns(s: Ship, targets: Target[], time: number, random: () => number, act: GunneryActions): void {
   if (s.health <= 0 || !s.mounts.some((m) => time >= m.ready && m.health > 0)) return;
@@ -158,11 +165,12 @@ export function fireGuns(s: Ship, targets: Target[], time: number, random: () =>
       let delay = bestRange / HEAVY_GUN.shellSpeed;
       const predicted = addScaled(best.position, best.velocity, delay);
       delay = distance(predicted, origin) / HEAVY_GUN.shellSpeed;
-      const spread = 17 + bestRange * 0.026;
+      // Shell bursts are set for where the target will be: the further it can wander sideways, the worse the guess.
+      const spread = 17 + bestRange * 0.026 + sweep(origin, best.position, best.velocity) * bestRange * delay * 0.05;
       act.flak(origin, add(addScaled(best.position, best.velocity, delay), v3(noise() * spread, noise() * spread, noise() * spread)), delay);
     } else {
       if (time >= m.reaimAt) {
-        m.error = scale(v3(noise(), noise(), noise()), LIGHT_GUN.aimError * 2);
+        m.error = scale(v3(noise(), noise(), noise()), LIGHT_GUN.aimError * 2 * (1 + LEAD_ERROR * sweep(origin, best.position, sub(best.velocity, s.velocity))));
         m.reaimAt = time + 0.4 + 0.5 * random();
       }
       const flight = bestRange / (LIGHT_GUN.muzzleSpeed * 0.8);
