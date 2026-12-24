@@ -2,8 +2,9 @@ import { acos, cos, hypot, sin } from '../sim/exact.ts';
 import type { Command, Contact, Controller, ControllerFactory, Observation, SelfState, ShipContact } from '../sim/controller.ts';
 import { airDensity, stallSpeed } from '../sim/flight.ts';
 import { type Vec3, add, addScaled, clamp, distance, dot, length, normalize, scale, smoothstep, square, sub, v3 } from '../sim/math.ts';
-import { bombPosition, roundFlightTime } from '../sim/world.ts';
+import { TORPEDO, bombPosition, roundFlightTime } from '../sim/world.ts';
 import { avoidSea, avoidTraffic, seaBias, steer } from './autopilot.ts';
+import { flyPath } from './carrier.ts';
 
 /** Where to point the guns to hit a target, given its recent acceleration. */
 export function leadPoint(self: SelfState, target: Contact, acceleration: Vec3): Vec3 {
@@ -19,6 +20,9 @@ export function leadPoint(self: SelfState, target: Contact, acceleration: Vec3):
   }
   return aim;
 }
+
+/** Typical aiming error, radians. Set so that a patrol stops some of a raid, as in 1942, and not all of it. */
+const AIM_ERROR = 0.024;
 
 /** A competent, unimaginative fighter pilot: the yardstick that every model-written controller has to beat. */
 class BaselineFighter implements Controller {
@@ -39,6 +43,8 @@ class BaselineFighter implements Controller {
   private pursuitLead = 0.8;
   private rethinkAt = 0;
   private readonly thrift: number;
+  /** Nobody holds the sight dead on the right spot: how far off the aim is, radians right and up, and where it is wandering to. */
+  private wobble = { x: 0, y: 0, toX: 0, toY: 0, until: 0 };
 
   constructor(random: () => number) {
     this.random = random;
@@ -79,7 +85,7 @@ class BaselineFighter implements Controller {
         this.rethinkAt = obs.time + 4 + 6 * this.random();
         this.pursuitLead = -0.8 + 3 * this.random();
       }
-      const aim = leadPoint(self, target, this.acceleration);
+      const aim = this.unsteady(obs, leadPoint(self, target, this.acceleration));
       const toAim = normalize(sub(aim, self.position));
       direction = target.range < 550 && dot(toAim, self.forward) > 0.8 ? toAim : normalize(sub(addScaled(target.position, target.velocity, this.pursuitLead), self.position));
       if (target.range > 1200 && self.altitude < target.position.y + 200) direction = normalize(add(direction, v3(0, 0.12, 0)));
@@ -100,6 +106,16 @@ class BaselineFighter implements Controller {
     this.intent = { mode, direction };
     const tooFast = target && target.range < 250 && self.speed > length(target.velocity) + 25;
     return { ...steer(self, direction, { maxG, liftBias: seaBias(self), rate: this.directionRate(direction, obs.dt) }), throttle: tooFast ? 0.2 : 1, fire };
+  }
+
+  private unsteady(obs: Observation, aim: Vec3): Vec3 {
+    const w = this.wobble, random = () => (this.random() + this.random() + this.random() - 1.5) * 2 * AIM_ERROR;
+    if (obs.time > w.until) { w.toX = random(); w.toY = random(); w.until = obs.time + 0.8 + this.random(); }
+    const ease = Math.min(1, obs.dt * 2);
+    w.x += (w.toX - w.x) * ease;
+    w.y += (w.toY - w.y) * ease;
+    const range = distance(aim, obs.self.position);
+    return addScaled(addScaled(aim, obs.self.right, w.x * range), obs.self.up, w.y * range);
   }
 
   /** How fast the wanted direction is swinging, ignoring sudden changes of mind. */
@@ -154,20 +170,70 @@ class BaselineFighter implements Controller {
 const DIVE_FROM = 3000;
 /** Distance at which a ship's guns stop mattering. */
 export const CLEAR = 6500;
+/** Height for working under a cloud layer. */
+export const UNDER_CLOUD = 420;
+/** Get clear of the guns: low, fast and weaving, directly away from a ship. */
+export function escape(obs: Observation, from: ShipContact): Pick<Command, 'pitch' | 'roll' | 'yaw' | 'throttle'> {
+  const { self } = obs;
+  const away = normalize(v3(self.position.x - from.position.x + self.velocity.x * 5, 0, self.position.z - from.position.z + self.velocity.z * 5));
+  const weave = sin(obs.time * 1.3) * 0.35;
+  const direction = normalize(v3(away.x - away.z * weave, clamp((140 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));
+  return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction), 80), { maxG: 6, liftBias: seaBias(self, 80) }), throttle: 1 };
+}
+const juiciest = (obs: Observation): ShipContact | undefined => obs.ships.filter((s) => s.team !== obs.self.team)
+  .sort((a, b) => Number(b.type === 'carrier') - Number(a.type === 'carrier') || a.range - b.range)[0];
+
+/** Goes in low, half from each side so that turning away from one is turning into the other, and drops when close. */
+class BaselineTorpedo implements Controller {
+  private phase: 'approach' | 'run' | 'done' = 'approach';
+  private readonly fallback: BaselineFighter;
+  private readonly side: number;
+  constructor(random: () => number, id: number) { this.fallback = new BaselineFighter(random); this.side = id % 2 ? 1 : -1; }
+
+  update(obs: Observation): Command {
+    const { self } = obs, target = juiciest(obs);
+    if (self.bombs === 0) this.phase = 'done';
+    if (!target) return { ...this.fallback.update(obs), brakes: false };
+    if (this.phase === 'done') return target.range > CLEAR ? { ...this.fallback.update(obs), brakes: false, drop: false } : { ...escape(obs, target), brakes: false, drop: false };
+
+    const to = (p: Vec3) => v3(p.x - self.position.x, 0, p.z - self.position.z), flat = length(to(target.position));
+    const course = normalize(v3(target.velocity.x, 0, target.velocity.z)), beam = v3(-course.z, 0, course.x);
+    let aim = to(addScaled(addScaled(target.position, course, 1300), beam, 2300 * this.side));
+    if (this.phase === 'approach' && (length(aim) < 700 || flat < 2400)) this.phase = 'run';
+    let speed = 82, drop = false;
+    if (this.phase === 'run') {
+      // Where the ship and a torpedo dropped now would meet, if she held her course.
+      let meet = to(target.position);
+      for (let i = 0; i < 4; i++) meet = to(addScaled(target.position, target.velocity, length(meet) / TORPEDO.speed));
+      aim = meet;
+      if (flat < 2200) speed = 66;
+      const track = normalize(v3(self.velocity.x, 0, self.velocity.z));
+      drop = length(meet) < 1000 && length(meet) > 350 && dot(track, meet) > 0 && Math.abs(track.x * meet.z - track.z * meet.x) < 35 && self.altitude < 60 && self.speed < 78;
+      if (length(meet) < 330) this.phase = 'done'; // overshot: do not fly into her side
+    }
+    const height = flat > 9000 ? 180 : 38, climb = clamp((height - self.altitude) * 0.2, self.altitude > 200 ? -12 : -5, 5);
+    const command = flyPath(self, obs.wind, scale(normalize(aim), speed), climb, speed, 2.5);
+    const path = avoidTraffic(self, obs.contacts, self.forward);
+    return { ...command, ...(path === self.forward ? {} : steer(self, avoidSea(self, path, 40), { maxG: 3 })), brakes: false, drop };
+  }
+}
+
 /** Flies to a point above the most valuable enemy ship, dives, bombs, then fights its way home. */
 class BaselineBomber implements Controller {
-  private phase: 'approach' | 'dive' | 'done' = 'approach';
+  private phase: 'approach' | 'dive' | 'glide' | 'done' = 'approach';
   private readonly fallback: BaselineFighter;
   constructor(random: () => number) { this.fallback = new BaselineFighter(random); }
 
   update(obs: Observation): Command {
     const { self } = obs;
-    const target = obs.ships.filter((s) => s.team !== self.team)
-      .sort((a, b) => Number(b.type === 'carrier') - Number(a.type === 'carrier') || a.range - b.range)[0];
+    const target = juiciest(obs);
     if (self.bombs === 0 && this.phase !== 'done') this.phase = 'done';
     if (!target) return { ...this.fallback.update(obs), brakes: false };
     if (this.phase === 'done') return this.egress(obs, target);
 
+    // No diving through solid cloud: go in underneath it instead, which is less accurate and more dangerous.
+    if (this.phase === 'approach' && obs.sky.cover > 0.5) this.phase = 'glide';
+    if (this.phase === 'glide') return this.glide(obs, target);
     const flat = hypot(target.position.x - self.position.x, target.position.z - self.position.z);
     if (this.phase === 'approach') {
       // Peel off one at a time: let anyone close by with a lower number go first.
@@ -194,18 +260,25 @@ class BaselineBomber implements Controller {
     };
   }
 
-  private egress(obs: Observation, target: ShipContact): Command {
+  private glide(obs: Observation, target: ShipContact): Command {
     const { self } = obs;
+    if (obs.sky.cover < 0.25 && target.range > 6000) this.phase = 'approach';
+    const vy = self.velocity.y, fall = (vy + Math.sqrt(vy * vy + 4 * 4.905 * Math.max(self.altitude - 12, 1))) / 9.81;
+    const landing = bombPosition(self.position, self.velocity, fall), ship = addScaled(target.position, target.velocity, fall);
+    const miss = hypot(ship.x - landing.x, ship.z - landing.z), d = sub(ship, self.position);
+    if (hypot(d.x, d.z) < 200) this.phase = 'done';
+    const direction = normalize(v3(d.x, clamp((UNDER_CLOUD - self.altitude) / 700, -0.4, 0.2) * hypot(d.x, d.z), d.z));
+    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction)), { maxG: 4 }), throttle: 1, brakes: false, drop: miss < 22 && self.altitude < 600 };
+  }
+
+  private egress(obs: Observation, target: ShipContact): Command {
     if (target.range > CLEAR) return { ...this.fallback.update(obs), brakes: false, drop: false };
-    const away = normalize(v3(self.position.x - target.position.x + self.velocity.x * 5, 0, self.position.z - target.position.z + self.velocity.z * 5));
-    const weave = sin(obs.time * 1.3) * 0.35;
-    const direction = normalize(v3(away.x - away.z * weave, clamp((140 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));
-    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, direction), 80), { maxG: 6, liftBias: seaBias(self, 80) }), throttle: 1, brakes: false, drop: false };
+    return { ...escape(obs, target), brakes: false, drop: false };
   }
 }
 
-export const baseline: ControllerFactory = ({ type, random }) =>
-  type === 'dauntless' ? new BaselineBomber(random) : new BaselineFighter(random);
+export const baseline: ControllerFactory = ({ id, type, random }) =>
+  type === 'devastator' ? new BaselineTorpedo(random, id) : type === 'dauntless' ? new BaselineBomber(random) : new BaselineFighter(random);
 
 /** Target practice: flies gentle circles and never shoots. */
 export const drone: ControllerFactory = ({ id }) => ({

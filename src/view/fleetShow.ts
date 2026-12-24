@@ -80,7 +80,7 @@ export class FleetShow {
     this.assessed = w.time;
     const flying = w.aircraft.filter((a) => a.status === 'alive' && a.deck < 0), enemies = (t: Team) => flying.filter((a) => a.team !== t);
     const [red, blue] = [enemies('blue'), enemies('red')];
-    let fighting = w.bombs.length * 3 + w.aircraft.filter((a) => a.status === 'falling').length * 2;
+    let fighting = (w.bombs.length + w.torpedoes.length) * 3 + w.aircraft.filter((a) => a.status === 'falling').length * 2;
     for (const a of blue) if (red.some((b) => Math.abs(a.position.x - b.position.x) < 1500 && Math.abs(a.position.z - b.position.z) < 1500)) fighting++;
     const raided = w.ships.some((s) => s.health > 0 && flying.some((a) => a.team !== s.team && a.bombs > 0 && Math.abs(a.position.x - s.position.x) < 6000 && Math.abs(a.position.z - s.position.z) < 6000));
     this.pace = raided || fighting > 6 ? 1 : fighting > 0 ? 3 : w.time < 60 ? 3 : 40;

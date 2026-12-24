@@ -43,10 +43,45 @@ export const SHIPS = {
     lightGuns: alongSides(6, 4, 8, -18, 30), heavyGuns: [v3(0, 8, -36), v3(0, 10.5, -28), v3(0, 9, 28), v3(0, 7, 38)],
     turnRate: 0.045, sway: { pitch: 0.012, roll: 0.03 },
   },
+  cruiser: {
+    name: 'Cruiser', length: 180, beam: 19, deck: 7.5, speed: 15, toughness: 3.4,
+    lightGuns: alongSides(12, 7.5, 11, -45, 50), heavyGuns: alongSides(8, 7.5, 11, -30, 34),
+    turnRate: 0.034, sway: { pitch: 0.008, roll: 0.018 },
+  },
+  /** Slow, unarmoured, and from a distance rather like a carrier: a long flat ship with little on top. */
+  oiler: {
+    name: 'Oiler', length: 169, beam: 23, deck: 6.5, speed: 8, toughness: 2.2,
+    lightGuns: alongSides(6, 9, 9, -55, 60), heavyGuns: [v3(0, 10, -72), v3(0, 11, 74)],
+    turnRate: 0.02, sway: { pitch: 0.007, roll: 0.014 },
+  },
 } satisfies Record<string, ShipSpec>;
 export type ShipType = keyof typeof SHIPS;
 
-export interface ShipEntry { team: Team; type: ShipType; position: Vec3; heading: number; /** Degrees per second. */ turnRate?: number }
+/** What a ship seems to be. From far off nobody can tell. */
+export type Looks = ShipType | 'unknown';
+/** Within this distance ships are always recognised for what they are. */
+export const RECOGNISED = 9000;
+/** What each type is easily mistaken for, and how often. */
+const MISTAKES: Record<ShipType, [ShipType, number][]> = {
+  carrier: [['oiler', 0.1], ['cruiser', 0.1]], oiler: [['carrier', 0.3]], cruiser: [['carrier', 0.12], ['destroyer', 0.12]], destroyer: [['cruiser', 0.2]],
+};
+/** A fixed random number, 0..1, for each pair of whole numbers. */
+export function chance(a: number, b: number): number {
+  let h = Math.imul(a ^ 0x9e3779b9, 0x85ebca6b) ^ Math.imul(b + 0x7f4a7c15, 0xc2b2ae35);
+  h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+  h = Math.imul(h ^ (h >>> 13), 0x297a2d39);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+/** What one observer takes a ship to be. Closing in settles it: first no idea, then an opinion, perhaps a wrong one, then certainty. */
+export function appearance(type: ShipType, ship: number, observer: number, range: number): Looks {
+  if (range < RECOGNISED) return type;
+  if (range > 11000 + 8000 * chance(observer, ship * 2)) return 'unknown';
+  let u = chance(observer, ship * 2 + 1);
+  for (const [other, p] of MISTAKES[type]) { if (u < p) return other; u -= p; }
+  return type;
+}
+
+export interface ShipEntry { team: Team; type: ShipType; position: Vec3; heading: number; /** Degrees per second. */ turnRate?: number; /** Ordered speed, if slower than she could go. */ pace?: number }
 
 export interface Mount { /** 1 intact .. 0 destroyed. */ health: number; offset: Vec3; heavy: boolean; ready: number; error: Vec3; reaimAt: number }
 export interface Ship {
@@ -63,8 +98,12 @@ export interface Ship {
   /** Pose one tick ago, from which the motion of any point on the ship follows. */
   before: { position: Vec3; rotation: Quat };
   velocity: Vec3;
+  /** Ordered speed when undamaged. */
+  pace: number;
   health: number;
   sunkAt: number;
+  /** Fires are put out by this time. Until then smoke shows for miles and the engines suffer. */
+  burningUntil: number;
   /** Bomb craters in the flight deck, in the ship's frame, until they are planked over. */
   holes: { x: number; z: number; until: number }[];
   mounts: Mount[];
@@ -78,8 +117,8 @@ export function createShip(e: ShipEntry, index: number, random: () => number): S
   const rotation = attitude(e.heading);
   const ship: Ship = {
     id: SHIP_ID + index, team: e.team, type: e.type, spec, position: { ...e.position, y: 0 }, heading: e.heading,
-    helm: null, yawRate: ((e.turnRate ?? 0) * Math.PI) / 180, rotation, before: { position: { ...e.position, y: 0 }, rotation }, velocity: scale(rotate(rotation, v3(0, 0, -1)), spec.speed),
-    health: 1, sunkAt: Infinity, holes: [],
+    helm: null, yawRate: ((e.turnRate ?? 0) * Math.PI) / 180, rotation, before: { position: { ...e.position, y: 0 }, rotation }, velocity: scale(rotate(rotation, v3(0, 0, -1)), spec.speed), pace: Math.min(e.pace ?? spec.speed, spec.speed),
+    health: 1, sunkAt: Infinity, burningUntil: 0, holes: [],
     mounts: [...spec.lightGuns.map((g) => mount(g, false)), ...spec.heavyGuns.map((g) => mount(g, true))],
   };
   // Settle into the swell before anything stands on the deck, or it would jump on the first tick.
@@ -97,7 +136,8 @@ export const turnTo = (from: number, to: number) => {
 export function moveShip(s: Ship, time: number, dt: number): void {
   s.before = { position: s.position, rotation: s.rotation };
   const afloat = s.health > 0, sunkFor = Math.max(0, time - s.sunkAt);
-  const speed = afloat ? s.spec.speed * (0.4 + 0.6 * s.health) : s.spec.speed * 0.4 * exp(-sunkFor / 12);
+  // Once the fires are out, much of the lost speed comes back.
+  const speed = afloat ? s.pace * (time < s.burningUntil ? 0.4 + 0.6 * s.health : 0.65 + 0.35 * s.health) : s.pace * 0.4 * exp(-sunkFor / 12);
   if (s.helm !== null) {
     const wanted = clamp(turnTo(s.heading, s.helm) * 0.12, -s.spec.turnRate, s.spec.turnRate);
     s.yawRate += (wanted - s.yawRate) * (1 - exp(-dt / 5));
@@ -123,6 +163,8 @@ export function insideShip(s: Ship, p: Vec3, margin = 0): boolean {
 }
 
 export const HOLE_RADIUS = 3.5;
+/** Time for damage control to put out the fires after a hit. */
+export const FIRE_TIME = 900;
 /** Time for a damage control party to plank over a crater. */
 export const REPAIR_TIME = 300;
 export const LIGHT_GUN = { range: 1700, roundsPerSecond: 5, muzzleSpeed: 850, damage: 0.8, aimError: 0.016 };

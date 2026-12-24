@@ -5,28 +5,31 @@ import { makeRng, v3 } from '../sim/math.ts';
 import { deckSpots } from '../sim/scenarios.ts';
 import type { ShipEntry } from '../sim/ships.ts';
 import type { AircraftType } from '../sim/specs.ts';
+import { Weather } from '../sim/weather.ts';
 import { type Entry, World } from '../sim/world.ts';
 import { type Admiral, type Decision, checkDecision } from './orders.ts';
-import { RULES, Staff } from './staff.ts';
+import { ARMING, Staff } from './staff.ts';
 
 /**
- * Recordings only replay on the engine that made them. When a change alters battles, the old viewer is frozen under
- * public/seasons/<n> with its recordings, and this number goes up.
+ * Recordings only replay on the engine that made them. When a change alters battles, raise this number: the viewer
+ * then leaves older recordings out, and they can be deleted.
  */
-export const SEASON = 2;
+export const SEASON = 3;
 
-export interface Setup { seed: number; carriers: number; /** Per carrier. */ fighters: number; bombers: number; minutes: number; /** See RULES in staff.ts; missing means 1. */ rules?: number }
-export const DEFAULT_SETUP: Omit<Setup, 'seed'> = { carriers: 2, fighters: 14, bombers: 22, minutes: 100, rules: RULES };
+export interface Setup { seed: number; carriers: number; /** Per carrier. */ fighters: number; bombers: number; torpedoes: number; minutes: number }
+export const DEFAULT_SETUP: Omit<Setup, 'seed'> = { carriers: 2, fighters: 14, bombers: 16, torpedoes: 8, minutes: 150 };
 export interface Briefing { /** Roughly where intelligence puts the enemy, compass degrees. */ bearing: number; fleet: string }
 /** One admiral's decision, as taken. With the setup, a list of these reproduces the battle exactly. */
 export interface LoggedDecision { time: number; team: Team; decision: Decision; replies: string[]; problems: string[] }
 export interface Recording { version: 1; setup: Setup; admirals: Record<Team, string>; decisions: LoggedDecision[]; result?: { winner: string; reason: string; time: number } }
 
-/** Everything about the battle comes from the seed: distance, direction, wind, how each fleet is steering and arranged. */
+/** How far apart the fleets start, metres. */
+export const SEPARATION = { least: 90000, most: 135000 };
+/** Everything about the battle comes from the seed: distance, direction, wind, cloud, how each fleet is steering and arranged. */
 export function campaignWorld(setup: Setup): { world: World; staff: Record<Team, Staff>; briefing: Record<Team, Briefing> } {
   const random = makeRng(setup.seed * 31 + 5), DEG = Math.PI / 180;
-  const separation = 68000 + random() * 34000, axis = random() * 360, wind = random() * 360 * DEG, strength = 4 + random() * 5;
-  const staff = { red: new Staff(setup.rules ?? 1), blue: new Staff(setup.rules ?? 1) }, ships: ShipEntry[] = [], entries: Entry[] = [], briefing = {} as Record<Team, Briefing>;
+  const separation = SEPARATION.least + random() * (SEPARATION.most - SEPARATION.least), axis = random() * 360, wind = random() * 360 * DEG, strength = 4 + random() * 5;
+  const staff = { red: new Staff(), blue: new Staff() }, ships: ShipEntry[] = [], entries: Entry[] = [], briefing = {} as Record<Team, Briefing>;
   for (const team of ['blue', 'red'] as const) {
     const side = team === 'blue' ? 0 : 180, toEnemy = axis + side + 180;
     const cx = sin((axis + side) * DEG) * separation / 2, cz = -cos((axis + side) * DEG) * separation / 2;
@@ -36,24 +39,28 @@ export function campaignWorld(setup: Setup): { world: World; staff: Record<Team,
     const screen = 2 + setup.carriers * 3, turn = random() * 360;
     for (let i = 0; i < screen; i++) {
       const a = (turn + (360 * i) / screen) * DEG, wide = 1500 + (setup.carriers - 1) * 1300;
-      ships.push({ team, type: 'destroyer', position: place(sin(a) * wide, -cos(a) * 1700), heading: course });
+      ships.push({ team, type: i % Math.ceil(screen / 2) ? 'destroyer' : 'cruiser', position: place(sin(a) * wide, -cos(a) * 1700), heading: course, pace: 14 });
     }
+    // An oiler and her escort keep well away on the side away from the enemy, more or less.
+    const away = (axis + side + (random() - 0.5) * 200) * DEG, far = 28000 + random() * 22000, ox = cx + sin(away) * far, oz = cz - cos(away) * far;
+    for (const [type, x, z] of [['oiler', 0, 0], ['cruiser', 900, -700], ['destroyer', -900, -700], ['destroyer', 0, 1300]] as const) ships.push({ team, type, position: v3(ox + x, 0, oz + z), heading: course, pace: 8 });
     for (let c = 0; c < setup.carriers; c++) {
-      const spots = deckSpots(14), total = setup.fighters + setup.bombers;
+      const spots = deckSpots(14), total = setup.fighters + setup.bombers + setup.torpedoes;
       for (let i = 0; i < total; i++) {
-        // Spotted on deck, front first: patrol fighters, then scouts and the first of the strike. Everyone else is below.
-        const fighter = i < 4 || i >= 4 + setup.bombers, type: AircraftType = fighter ? 'wildcat' : 'dauntless';
-        entries.push({ team, type, pilot: 'naval', create: navalAviator, position: v3(), heading: 0, speed: 0, deck: { ship: first + c, ...(spots[i] ?? { x: 0, z: 0, below: true }) } });
+        // Spotted on deck, front first: patrol fighters, then armed dive bombers. Everyone else is below, unarmed.
+        const type: AircraftType = i < 4 || i >= total - (setup.fighters - 4) ? 'wildcat' : i < 4 + setup.bombers ? 'dauntless' : 'devastator';
+        entries.push({ team, type, pilot: 'naval', create: navalAviator, position: v3(), heading: 0, speed: 0, deck: { ship: first + c, ...((i < 4 + setup.bombers && spots[i]) || { x: 0, z: 0, below: true }) } });
       }
     }
     briefing[team] = {
       bearing: Math.round((((toEnemy + (random() - 0.5) * 70) % 360) + 360) % 360),
-      fleet: `${setup.carriers} carriers, ${screen} destroyers, ${setup.fighters * setup.carriers} fighters and ${setup.bombers * setup.carriers} dive bombers`,
+      fleet: `${setup.carriers} carriers, 2 cruisers and ${screen - 2} destroyers around them, ${setup.fighters * setup.carriers} fighters, ${setup.bombers * setup.carriers} dive bombers and ${setup.torpedoes * setup.carriers} torpedo planes; and a separate support group of an oiler, a cruiser and 2 destroyers`,
     };
   }
+  const blowing = v3(-sin(wind) * strength, 0, cos(wind) * strength);
   const world = new World({
-    seed: setup.seed, ships, entries, wind: v3(-sin(wind) * strength, 0, cos(wind) * strength), headquarters: staff,
-    timeLimit: setup.minutes * 60, arenaRadius: 250000, turnaround: 300,
+    seed: setup.seed, ships, entries, wind: blowing, weather: new Weather(setup.seed, blowing), headquarters: staff,
+    timeLimit: setup.minutes * 60, arenaRadius: 280000, turnaround: 300, arming: ARMING,
   });
   return { world, staff, briefing };
 }

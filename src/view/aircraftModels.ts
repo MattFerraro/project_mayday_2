@@ -35,7 +35,7 @@ interface Shape {
   wing: { span: number; root: number; tip: number; sweep: number; dihedral: number; y: number; z: number };
   tail: { span: number; root: number; tip: number; y: number; z: number }; fin: { height: number; root: number; tip: number; y: number; z: number };
   canopy: { from: number; to: number; y: number; width: number; height: number; frames: number };
-  propRadius: number; guns: number[]; cowlColor?: number; bomb?: boolean;
+  propRadius: number; guns: number[]; cowlColor?: number; bomb?: boolean; torpedo?: boolean;
 }
 
 function build(s: Shape, spec: AircraftSpec): AircraftModel {
@@ -91,6 +91,12 @@ function build(s: Shape, spec: AircraftSpec): AircraftModel {
     for (const a of [0, Math.PI / 2]) b.add(new THREE.BoxGeometry(0.55, 0.015, 0.32).rotateZ(a + Math.PI / 4).translate(0, under, 0.42), 0x4c5236, { rough: 0.7 });
   }
 
+  if (s.torpedo) {
+    const under = -c * 1.02 - 0.32;
+    b.add(body([[-2.4, under, 0.05, 0.05, 0.05, 2], [-2.2, under, 0.2, 0.2, 0.2, 2], [-1.8, under, 0.28, 0.28, 0.28, 2], [1.1, under, 0.28, 0.28, 0.28, 2], [1.9, under, 0.1, 0.1, 0.1, 2]], 5, 18), 0x8b9094, { rough: 0.35, metal: 0.7 });
+    for (const a of [0, Math.PI / 2]) b.add(new THREE.BoxGeometry(0.7, 0.02, 0.35).rotateZ(a).translate(0, under, 1.75), 0x5c6165, { rough: 0.5, metal: 0.5 });
+  }
+
   const blades = new Builder();
   blades.add(new THREE.CylinderGeometry(0.11, 0.13, 0.3, 14).rotateX(Math.PI / 2), 0x9a9da0, { rough: 0.3, metal: 0.9 });
   for (let i = 0; i < 3; i++) {
@@ -140,4 +146,11 @@ export const buildModels = (): Record<AircraftType, AircraftModel> => ({
     tail: { span: 2.45, root: 1.5, tip: 0.8, y: 0.34, z: 4.8 }, fin: { height: 1.6, root: 2.0, tip: 0.85, y: 0.22, z: 4.45 },
     canopy: { from: -1.0, to: 2.7, y: 0.62, width: 0.4, height: 0.62, frames: 7 }, propRadius: 1.65, guns: [],
   }, SPECS.dauntless),
+  devastator: build({
+    cowlRadius: 0.74, cowlFrom: -3.25, cowlTo: -2.0, torpedo: true,
+    fuselage: [[-2.1, 0, 0.7, 0.7, 0.74, 2.1], [-1.0, 0.02, 0.68, 0.74, 0.8, 2.3], [0.3, 0.05, 0.64, 0.76, 0.78, 2.4], [2.2, 0.1, 0.54, 0.74, 0.62, 2.3], [3.6, 0.16, 0.38, 0.52, 0.46, 2.1], [5.0, 0.22, 0.18, 0.3, 0.26, 2], [6.4, 0.26, 0.04, 0.1, 0.1, 2]],
+    wing: { span: 6.7, root: 3.1, tip: 1.9, sweep: 0.35, dihedral: 0.09, y: -0.42, z: -1.7 },
+    tail: { span: 2.7, root: 1.6, tip: 0.95, y: 0.34, z: 4.7 }, fin: { height: 1.7, root: 2.1, tip: 1.05, y: 0.22, z: 4.35 },
+    canopy: { from: -1.1, to: 3.5, y: 0.66, width: 0.42, height: 0.66, frames: 9 }, propRadius: 1.6, guns: [],
+  }, SPECS.devastator),
 });

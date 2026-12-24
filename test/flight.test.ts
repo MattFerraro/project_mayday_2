@@ -19,9 +19,9 @@ describe.each(Object.keys(SPECS) as AircraftType[])('%s', (type) => {
     expect(stallSpeed(SPECS[type])).toBeGreaterThan(30);
     expect(stallSpeed(SPECS[type])).toBeLessThan(45);
     const a = fly(type, 1000, 100, 100, (o) => ({ ...steer(o.self, level(o, 1000)), throttle: 1 }));
-    expect(length(a.velocity)).toBeGreaterThan(95);
+    expect(length(a.velocity)).toBeGreaterThan(type === 'devastator' ? 80 : 95);
     expect(length(a.velocity)).toBeLessThan(140);
-    expect(Math.abs(a.position.y - 1000)).toBeLessThan(50);
+    expect(Math.abs(a.position.y - 1000)).toBeLessThan(type === 'devastator' ? 90 : 50);
   });
   it('rolls right on right stick and pitches up on back stick', () => {
     const rolled = fly(type, 3000, 110, 0.4, () => ({ roll: 1 }));

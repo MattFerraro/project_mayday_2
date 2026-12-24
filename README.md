@@ -39,13 +39,22 @@ Pilots command `gear`, `flaps`, `hook`, `brakes`, `stow` (on a lift, go below) a
 
 ## Admirals
 
-`npm run campaign -- --seed 21 --blue opus --red sonnet --save replays/21.json` plays a fleet battle: two fleets 68 to
-102 km apart, each knowing only roughly where the other is. Admirals (`scripted`, or a Claude model through the
+`npm run campaign -- --seed 21 --blue opus --red sonnet --save replays/21.json` plays a fleet battle: two fleets 90 to
+135 km apart, each knowing only roughly where the other is. Admirals (`scripted`, or a Claude model through the
 signed-in `claude` command) get written reports and give orders; `src/command/staff.ts` carries them out by radio,
 and `src/bots/naval.ts` flies the missions. The clock stops while an admiral thinks. `--calls` caps model calls.
 
 The seed sets distance, bearing, wind, courses and layout. A recording is the seed plus every decision, and replays
 exactly. Put recordings in `public/battles` (and its `index.json`) to watch them under "Admirals" in the menu.
+
+What makes it hard:
+
+- **Reports can be wrong.** From far off a ship is just a ship; closer in, a crew may take a cruiser for a carrier.
+  Navigation drifts away from the home beacon, so positions are off too. Crews claim more hits than they score.
+- **Cloud** (`src/sim/weather.ts`) drifts with the wind and blocks sight, for pilots, gunners and the viewer alike.
+- **Arming takes ten minutes**, below decks. A carrier hit while its aircraft are armed burns far worse.
+- **Torpedo planes** must come in low, slow and straight, and some torpedoes are duds. Dive bombers need height.
+- **A support group** with the oiler sails apart from the carriers, and can be mistaken for them.
 
 ## Writing a pilot
 
@@ -61,8 +70,7 @@ given rather than `Math.random`, or the match will not replay.
 
 ## Not built yet
 
-A sandbox for model-written controllers, tournaments, live LLM pilots, radio and generals, saved recordings of
-human-flown matches, torpedoes. Clouds are scenery only: pilots can see through them.
+A sandbox for model-written controllers, tournaments, live LLM pilots, saved recordings of human-flown matches.
 
 ## Commanding a fleet yourself
 
@@ -74,6 +82,5 @@ the battle is over.
 ## Links
 
 `/?battle=42-opus-vs-sonnet` plays a recorded battle and `&t=30` starts it at minute 30. `/?mode=watch&seed=7` opens any
-other mode. Recordings only replay on the engine that made them, so each time a change alters battles the viewer is
-frozen first: `npx vite build --base=/seasons/N/`, copied to `public/seasons/N`, then `SEASON` in
-`src/command/campaign.ts` goes up. Links to old battles are sent to their own season's viewer.
+other mode. Recordings replay only on the engine that made them, so a change that alters battles raises `SEASON` in
+`src/command/campaign.ts`, and recordings from earlier seasons drop off the menu.

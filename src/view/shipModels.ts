@@ -69,4 +69,41 @@ function destroyer(): THREE.BufferGeometry {
   for (const p of s.heavyGuns) turret(b, p.x, p.y - 1.6, p.z, 1.75, p.z < 0 ? -1 : 1, 1);
   return b.build();
 }
-export const buildShips = (): Record<ShipType, THREE.BufferGeometry> => ({ carrier: carrier(), destroyer: destroyer() });
+function cruiser(): THREE.BufferGeometry {
+  const s = SHIPS.cruiser, b = new Builder();
+  b.add(hull(s.length, s.beam, s.deck, 0.18), HULL, { rough: 0.65 });
+  b.add(box(s.beam * 0.62, 3.2, 74, 0, 9, 2), UPPER).add(box(s.beam * 0.5, 3.4, 16, 0, 12.2, -24), UPPER).add(box(s.beam * 0.55, 3, 11, 0, 15.2, -25), UPPER).add(box(s.beam * 0.36, 3, 8, 0, 18.2, -25), UPPER);
+  b.add(box(s.beam * 0.57, 0.9, 11.2, 0, 15.9, -25), DARK, { rough: 0.2 });
+  b.add(box(s.beam * 0.45, 3.2, 15, 0, 12.2, 28), UPPER).add(box(6, 0.2, 14, 0, 7.75, 70), 0, { paint: 'accent' });
+  for (const z of [-7, 11]) {
+    b.add(flat(new THREE.CylinderGeometry(2.6, 3, 12, 18)).scale(1, 1, 1.45).rotateX(0.08).translate(0, 16.5, z), HULL);
+    b.add(flat(new THREE.CylinderGeometry(2.66, 2.66, 1.3, 18)).scale(1, 1, 1.45).rotateX(0.08).translate(0, 22, z + 0.4), DARK);
+  }
+  for (const [z, h] of [[-21, 42], [28, 33]]) b.add(tube([0, 14, z], [0, h, z + 1], 0.6, 0.2), HULL).add(box(7, 0.3, 0.3, 0, h * 0.8, z + 0.8), HULL).add(box(3.6, 1.8, 0.3, 0, h * 0.94, z + 1), DARK);
+  // Main battery: two triple turrets forward, one aft.
+  turret(b, 0, 7.8, -58, 5.2, -1, 3); turret(b, 0, 10.6, -44, 5.2, -1, 3); turret(b, 0, 8, 52, 5.2, 1, 3);
+  for (const p of s.lightGuns) lightMount(b, p.x, p.y + 0.4, p.z);
+  for (const p of s.heavyGuns) turret(b, p.x, p.y - 0.4, p.z, 1.6, p.z < 0 ? -1 : 1, 1);
+  return b.build();
+}
+
+/** Bridge forward, engines and funnel aft, and a long low deck of pipes and pumps between. */
+function oiler(): THREE.BufferGeometry {
+  const s = SHIPS.oiler, b = new Builder();
+  b.add(hull(s.length, s.beam, s.deck, 0.08), HULL, { rough: 0.7 });
+  b.add(box(s.beam * 0.75, 2.6, 13, 0, 7.8, -30), UPPER).add(box(s.beam * 0.62, 2.6, 10, 0, 10.4, -30), UPPER).add(box(s.beam * 0.7, 2.4, 7, 0, 12.9, -31), UPPER).add(box(s.beam * 0.72, 0.8, 7.1, 0, 13.3, -31), DARK, { rough: 0.2 });
+  b.add(box(s.beam * 0.8, 2.8, 36, 0, 7.9, 58), UPPER).add(box(s.beam * 0.6, 2.6, 22, 0, 10.6, 56), UPPER);
+  b.add(flat(new THREE.CylinderGeometry(2.4, 2.8, 11, 18)).scale(1, 1, 1.3).translate(0, 17, 58), HULL).add(flat(new THREE.CylinderGeometry(2.45, 2.45, 1.4, 18)).scale(1, 1, 1.3).translate(0, 21.6, 58), DARK);
+  b.add(box(2.2, 0.4, 66, 0, 9.4, 8), DECK);
+  for (const x of [-5, -3.6, 3.6, 5]) b.add(tube([x, 7.4, -22], [x, 7.4, 38], 0.28), DARK, { metal: 0.3 });
+  for (const z of [-14, 2, 18, 34]) {
+    for (const x of [-7, 7]) b.add(box(2.6, 1, 2.6, x, 7, z), UPPER);
+    b.add(tube([0, 7, z + 5], [0, 21, z + 5], 0.4, 0.25), HULL).add(tube([-8, 19, z + 5], [8, 19, z + 5], 0.22), HULL);
+    for (const x of [-1, 1]) b.add(tube([0, 11, z + 5], [x * 8.5, 18, z + 3], 0.16), UPPER);
+  }
+  b.add(box(5, 0.2, 9, 0, 7.1, -58), 0, { paint: 'accent' });
+  for (const p of s.lightGuns) lightMount(b, p.x, p.y + 0.4, p.z);
+  for (const p of s.heavyGuns) turret(b, p.x, p.y - 1.6, p.z, 1.6, p.z < 0 ? -1 : 1, 1);
+  return b.build();
+}
+export const buildShips = (): Record<ShipType, THREE.BufferGeometry> => ({ carrier: carrier(), cruiser: cruiser(), destroyer: destroyer(), oiler: oiler() });

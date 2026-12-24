@@ -76,4 +76,25 @@ describe('carrier pilots', () => {
     expect(count('trap')).toBeGreaterThanOrEqual(3);
     expect(events.filter((e) => e.kind === 'destroyed')).toEqual([]);
   }, 60000);
+  it('bring shot-up aircraft aboard two carriers, past others circling low overhead', () => {
+    const returning = (deck: number): ControllerFactory => (info) => Object.assign(fromCarrier(drone)(info), {
+      phase: 'returning', wantsHome: () => true, told: () => false,
+      chooseHome: (o: Observation) => o.ships.filter((s) => s.spec.flightDeck).sort((a, b) => a.id - b.id)[deck],
+    });
+    const world = new World({
+      seed: 1, practice: true, timeLimit: 1e6, arenaRadius: 1e6, wind: v3(0, 0, 9), captains: { blue: baselineCaptain(true) },
+      ships: [{ team: 'blue', type: 'carrier', position: v3(), heading: 0 }, { team: 'blue', type: 'carrier', position: v3(1188, 0, -2270), heading: 0 }],
+      entries: Array.from({ length: 10 }, (_, i) => ({ team: 'blue' as const, type: i % 2 ? 'wildcat' as const : 'dauntless' as const, pilot: 'test', create: i < 2 ? drone : returning(i >> 2 & 1), position: v3((i % 5) * 90 - 180, i < 2 ? 450 : 1100 + i * 25, i < 2 ? 1500 : 7000 + i * 80), heading: 0, speed: 80 })),
+    });
+    for (const a of world.aircraft) if (a.id % 4 === 3) a.health.leftWing = 0.55;
+    while (world.time < 1100 && world.aircraft.slice(2).some((a) => a.status === 'alive')) world.step();
+    expect(world.aircraft.slice(2).filter((a) => a.status === 'hangar').length).toBe(8);
+  }, 60000);
+  it('climbs away with a torpedo and gets on with its mission', () => {
+    const { world } = onDeck({ type: 'devastator', spots: [[-2, 60]], pilot: fromCarrier(drone), seconds: 0.1 });
+    const a = world.aircraft[0];
+    a.bombs = 1; a.load = a.spec.bombs!.mass;
+    while (world.time < 240) world.step();
+    expect((a.controller as unknown as { phase: string }).phase).toBe('mission');
+  });
 });

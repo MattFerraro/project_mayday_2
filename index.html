@@ -21,16 +21,18 @@
 <section id="desk" hidden aria-label="Your orders">
   <p data-part="thinking" aria-live="polite"></p>
   <div class="tools" role="group" aria-label="Time"><button type="button" data-speed="0">Pause</button><button type="button" data-speed="1">1×</button><button type="button" data-speed="8">8×</button><button type="button" data-speed="30">30×</button></div>
-  <table><thead><tr><th>Ship</th><th>Hull</th><th>Deck</th><th>Ready</th><th>Rearming</th></tr></thead><tbody data-part="carriers"></tbody></table>
+  <table><thead><tr><th>Ship</th><th>Hull</th><th>Deck</th><th>Ready</th><th>Unarmed</th><th>Busy</th></tr></thead><tbody data-part="carriers"></tbody></table>
   <p data-part="wind"></p>
-  <div class="tools"><button type="button" data-tool="search">Search</button><button type="button" data-tool="strike">Strike</button><button type="button" data-tool="patrol">Patrol</button><button type="button" data-tool="steer">Steer</button></div>
+  <div class="tools"><button type="button" data-tool="search">Search</button><button type="button" data-tool="strike">Strike</button><button type="button" data-tool="arm">Arm</button><button type="button" data-tool="patrol">Patrol</button><button type="button" data-tool="steer">Steer</button></div>
   <div class="fields">
     <label data-for="search">Scouts <input type="number" name="scouts" min="1" max="16" value="6"></label>
     <label data-for="search">Arc, degrees <input type="number" name="arc" min="10" max="360" step="10" value="90"></label>
-    <label data-for="strike">Bombers <input type="number" name="bombers" min="0" max="44" value="36"></label>
+    <label data-for="strike arm">Bombers <input type="number" name="bombers" min="0" max="32" value="20"></label>
+    <label data-for="strike arm">Torpedo planes <input type="number" name="torpedoes" min="0" max="16" value="0"></label>
     <label data-for="strike patrol">Fighters <input type="number" name="fighters" min="0" max="28" value="8"></label>
-    <label data-for="strike">Form up, minutes <input type="number" name="wait" min="0" max="25" value="14"></label>
-    <button type="button" data-part="send" data-for="patrol">Launch patrol</button>
+    <label data-for="strike">Form up, minutes <input type="number" name="wait" min="0" max="40" value="15"></label>
+    <label data-for="strike">Escort <select name="escort"><option value="bombers">Bombers</option><option value="torpedo_planes">Torpedo planes</option></select></label>
+    <button type="button" data-part="send" data-for="patrol arm">Launch patrol</button>
   </div>
   <p data-part="help"></p>
   <ul data-part="operations"></ul>

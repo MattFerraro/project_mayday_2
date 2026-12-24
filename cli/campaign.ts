@@ -10,7 +10,7 @@ import { ScriptedAdmiral } from '../src/command/scripted.ts';
 const { values: o } = parseArgs({ options: {
   seed: { type: 'string', default: '1' }, blue: { type: 'string', default: 'scripted' }, red: { type: 'string', default: 'scripted' },
   carriers: { type: 'string', default: String(DEFAULT_SETUP.carriers) }, minutes: { type: 'string', default: String(DEFAULT_SETUP.minutes) },
-  save: { type: 'string' }, calls: { type: 'string', default: '100' }, brief: { type: 'boolean', short: 'b', default: false }, quiet: { type: 'boolean', short: 'q', default: false },
+  save: { type: 'string' }, calls: { type: 'string', default: '100' }, radio: { type: 'boolean', default: false }, quiet: { type: 'boolean', short: 'q', default: false },
 } });
 const MODELS: Record<string, string> = { opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' };
 const setup = { ...DEFAULT_SETUP, seed: Number(o.seed), carriers: Number(o.carriers), minutes: Number(o.minutes) };
@@ -26,18 +26,19 @@ const say = (t: number, text: string) => { if (!o.quiet) console.log(stamp(t), t
 const started = performance.now(), causes: Record<string, number> = {}, count = { drops: 0, hits: 0, traps: 0, takeoffs: 0, guns: 0 };
 let summary = 0;
 const w = c.world;
+for (const team of ['blue', 'red'] as const) c.staff[team].onNews = (text, urgent) => say(w.time, `  ${urgent ? '!' : '-'} ${team} staff: ${text}`);
 console.log('fleets', Math.round(Math.hypot(w.ships[0].position.x * 2, w.ships[0].position.z * 2) / 1000), 'km apart');
 while (!w.result) {
   await c.step((d) => { say(d.time, `${d.team.toUpperCase()} admiral${d.decision.note ? ` (${d.decision.note})` : ''}`); for (const r of [...d.replies, ...d.problems]) say(d.time, `     ${r}`); });
   for (const e of w.events) {
     if (e.kind === 'destroyed') { const k = `${w.aircraft[e.target].team} ${e.by >= 10000 ? 'shot down by ships' : e.cause}`; causes[k] = (causes[k] ?? 0) + 1; }
     else if (e.kind === 'drop') count.drops++;
-    else if (e.kind === 'impact') { if (e.target !== null) { count.hits++; const s = w.ships[e.target - 10000]; say(e.time, `  * bomb hits ${s.team} ${s.type}: hull ${Math.round(s.health * 100)}%`); } }
+    else if (e.kind === 'impact') { if (e.target !== null) { count.hits++; const s = w.ships[e.target - 10000]; say(e.time, `  * ${e.torpedo ? 'torpedo' : 'bomb'} hits ${s.team} ${s.type}: hull ${Math.round(s.health * 100)}%`); } }
     else if (e.kind === 'sunk') say(e.time, `  * ${w.ships[e.target - 10000].team} ${w.ships[e.target - 10000].type} SUNK`);
     else if (e.kind === 'trap') count.traps++;
     else if (e.kind === 'takeoff') count.takeoffs++;
     else if (e.kind === 'gun') count.guns++;
-    else if (e.kind === 'radio' && e.from >= 0 && !('off' in (e.body as object)) && !o.brief) say(e.time, `  ~ ${e.team} aircraft ${e.from}: ${JSON.stringify(e.body).slice(0, 110)}`);
+    else if (e.kind === 'radio' && e.from >= 0 && !('off' in (e.body as object)) && o.radio) say(e.time, `  ~ ${e.team} aircraft ${e.from}: ${JSON.stringify(e.body).slice(0, 110)}`);
   }
   if (w.time > summary) {
     summary += 600;

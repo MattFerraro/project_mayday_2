@@ -9,15 +9,17 @@ import {
   type Quat, type Vec3, add, addScaled, attitude, distance, dot, length, makeRng, normalize, multiply, rotate, square, sub, unrotate, v3,
 } from './math.ts';
 import {
-  HEAVY_GUN, LEAD_ERROR, LIGHT_GUN, type Mount, REPAIR_TIME, SHIP_ID, type Ship, type ShipEntry, createShip, fireGuns, insideShip, moveShip, shipDistance, sweep,
+  FIRE_TIME, HEAVY_GUN, LEAD_ERROR, LIGHT_GUN, type Mount, REPAIR_TIME, SHIPS, SHIP_ID, type Ship, type ShipEntry, type ShipSpec, appearance, createShip, fireGuns, insideShip, moveShip, shipDistance, sweep,
 } from './ships.ts';
 import { type AircraftSpec, type AircraftType, COMPONENTS, type Component, SPECS } from './specs.ts';
+import { CLOUD, type Weather } from './weather.ts';
 
-/** Default time to repair, refuel and rearm in the hangar. */
+/** Default time to repair and refuel in the hangar. */
 export const TURNAROUND = 40;
 export const TICK = 1 / 120;
-/** Controllers run at 30 Hz. */
+/** Controllers run at 30 Hz, or a tenth of that in the hangar, where nothing moves. */
 const CONTROL_INTERVAL = 4;
+const BELOW = 10;
 const ROUND_DRAG = 0.0008;
 const ROUND_LIFE = 2.4;
 export const VISUAL_RANGE = 12000;
@@ -25,8 +27,16 @@ export const VISUAL_RANGE = 12000;
 export const shipSight = (altitude: number) => 8000 + 14000 * Math.min(1, altitude / 2000);
 /** Sideways speed error of a released bomb, metres per second (one standard deviation). */
 const BOMB_SCATTER = 8.5;
+/** Torpedoes: how they run, and what they can stand on the way into the water. */
+export const TORPEDO = { speed: 20, reach: 3500, dud: 0.2, maxHeight: 75, maxSpeed: 82, damage: 1.9 };
+/** Homing beacon: within this distance of a friendly carrier, crews know exactly where they are. */
+const BEACON = 30000;
+/** Typical navigation error, as a share of the distance flown beyond the beacon. */
+const NAVIGATION = 0.055;
 export const RADAR = { range: 30000, floor: 150 };
 const CELL = 64;
+/** Points for sinking each type of ship, where an aircraft counts one. Damage counts in proportion. */
+export const POINTS = { carrier: 20, cruiser: 8, oiler: 8, destroyer: 5 };
 
 export interface Aircraft extends FlightState {
   id: number;
@@ -45,6 +55,12 @@ export interface Aircraft extends FlightState {
   wire: Wire | null;
   hookZ: number;
   readyAt: number;
+  /** When arming in the hangar will be done; 0 if nobody is at it. */
+  armedAt: number;
+  /** Which flight this is for this aircraft, and which way its navigator is wrong on it. */
+  sortie: number;
+  drift: { x: number; z: number };
+  claim: 'hit' | 'miss' | null;
   /** Wrecked on deck, to be pushed over the side rather than explode. */
   wreck: boolean;
   health: Record<Component, number>;
@@ -66,7 +82,9 @@ export interface Aircraft extends FlightState {
 }
 export interface Round { owner: number; team: Team; damage: number; born: number; origin: Vec3; velocity: Vec3; position: Vec3 }
 
-export interface Bomb { id: number; owner: number; team: Team; origin: Vec3; velocity: Vec3; born: number; position: Vec3 }
+export interface Bomb { id: number; owner: number; team: Team; origin: Vec3; velocity: Vec3; born: number; position: Vec3; torpedo: boolean }
+/** Running just under the surface. */
+export interface Torpedo { id: number; owner: number; team: Team; from: Vec3; velocity: Vec3; born: number; position: Vec3; dud: boolean }
 interface Shell { team: Team; owner: number; at: number; position: Vec3 }
 
 export type SimEvent =
@@ -77,7 +95,7 @@ export type SimEvent =
   | { kind: 'splash'; time: number; target: number; position: Vec3 }
   | { kind: 'drop'; time: number; bomb: number; owner: number; origin: Vec3; velocity: Vec3 }
   /** A bomb arriving, on a ship (target set) or in the sea. */
-  | { kind: 'impact'; time: number; bomb: number; by: number; target: number | null; position: Vec3 }
+  | { kind: 'impact'; time: number; bomb: number; by: number; target: number | null; position: Vec3; torpedo?: boolean }
   | { kind: 'muzzle'; time: number; owner: number; position: Vec3; direction: Vec3 }
   | { kind: 'flak'; time: number; team: Team; position: Vec3 }
   /** An anti-aircraft gun knocked out. */
@@ -104,7 +122,7 @@ export interface Entry {
   /** Start with gear, flaps and hook down. */
   landing?: boolean;
 }
-export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; wind?: Vec3; turnaround?: number; captains?: Partial<Record<Team, Captain>>; headquarters?: Partial<Record<Team, Headquarters>>; /** Nobody to fight: carry on until the time limit. */ practice?: boolean; timeLimit?: number; arenaRadius?: number }
+export interface WorldOptions { seed: number; entries: Entry[]; ships?: ShipEntry[]; wind?: Vec3; turnaround?: number; /** Seconds to load a bomb or torpedo in the hangar. 0: done as part of the turnaround. */ arming?: number; weather?: Weather; captains?: Partial<Record<Team, Captain>>; headquarters?: Partial<Record<Team, Headquarters>>; /** Nobody to fight: carry on until the time limit. */ practice?: boolean; timeLimit?: number; arenaRadius?: number }
 export interface Result { winner: Team | 'draw'; reason: string; time: number }
 
 /** Closed form for quadratic drag plus gravity, shared with the renderer so tracers match real rounds. */
@@ -130,6 +148,7 @@ export class World {
   readonly ships: Ship[] = [];
   readonly rounds: Round[] = [];
   readonly bombs: Bomb[] = [];
+  readonly torpedoes: Torpedo[] = [];
   private shells: Shell[] = [];
   private nextBomb = 0;
   private readonly coarse = new Map<string, Aircraft[]>();
@@ -146,6 +165,8 @@ export class World {
   readonly wind: Vec3;
   private readonly practice: boolean;
   private readonly turnaround: number;
+  private readonly arming: number;
+  readonly weather: Weather | null;
   private readonly captains: Partial<Record<Team, Captain>>;
   private readonly headquarters: Partial<Record<Team, Headquarters>>;
   private waves: { at: number; team: Team; from: number; to: number | 'all'; body: unknown }[] = [];
@@ -160,6 +181,8 @@ export class World {
     this.random = makeRng(options.seed);
     this.wind = options.wind ?? v3();
     this.turnaround = options.turnaround ?? TURNAROUND;
+    this.arming = options.arming ?? 0;
+    this.weather = options.weather ?? null;
     this.practice = options.practice ?? false;
     this.captains = options.captains ?? {};
     this.headquarters = options.headquarters ?? {};
@@ -171,13 +194,13 @@ export class World {
         ...levelFlight(e.position, rotation, addScaled(this.wind, rotate(rotation, v3(0, 0, -1)), e.speed)),
         id, team: e.team, type: e.type, spec, pilot: e.pilot,
         controller: e.create({ id, team: e.team, type: e.type, random: makeRng((options.seed * 7919 + id * 104729) >>> 0) }),
-        command: { pitch: 0, roll: 0, yaw: 0, throttle: 0.8, fire: false, drop: false, brakes: false, gear: false, flaps: 0, hook: false, stow: false, raise: false, radio: { to: HQ, body: null } },
+        command: { pitch: 0, roll: 0, yaw: 0, throttle: 0.8, fire: false, drop: false, brakes: false, gear: false, flaps: 0, hook: false, stow: false, raise: false, arm: false, radio: { to: HQ, body: null } },
         status: 'alive',
         health: { engine: 1, controls: 1, fuel: 1, leftWing: 1, rightWing: 1, tail: 1 },
         rounds: spec.guns.positions.length * spec.guns.roundsPerGun,
         bombs: spec.bombs?.count ?? 0, load: spec.bombs ? spec.bombs.count * spec.bombs.mass : 0,
         gunTimer: 0, nextGun: 0, burning: false, fuse: Infinity, lastHitBy: -1, kills: 0, damageDealt: 0, outsideFor: 0,
-        deck: -1, parked: null, wire: null, hookZ: 0, readyAt: 0, wreck: false,
+        deck: -1, parked: null, wire: null, hookZ: 0, readyAt: 0, armedAt: 0, sortie: 0, drift: { x: 0, z: 0 }, claim: null, wreck: false,
         tank: 1, inbox: [], radioAt: 0,
       });
       if (e.landing) this.aircraft[id].gear = this.aircraft[id].flaps = this.aircraft[id].hook = 1;
@@ -185,6 +208,7 @@ export class World {
         this.aircraft[id].deck = e.deck.ship;
         this.aircraft[id].status = 'hangar';
         this.aircraft[id].position = { ...this.ships[e.deck.ship].position };
+        if (this.arming > 0) this.disarm(this.aircraft[id]);
       } else if (e.deck) this.park(this.aircraft[id], e.deck.ship, e.deck.x, e.deck.z);
     });
   }
@@ -200,12 +224,16 @@ export class World {
     }
     for (const a of this.aircraft) {
       if (a.status === 'alive' || a.status === 'falling') this.fly(a);
-      else if (a.status === 'hangar') a.position = { ...this.ships[a.deck].position };
+      else if (a.status === 'hangar') {
+        a.position = { ...this.ships[a.deck].position };
+        if (a.armedAt && this.time >= a.armedAt) { a.armedAt = 0; this.load(a); }
+      }
     }
     this.collide();
     this.fireShips();
     this.moveRounds();
     this.moveBombs();
+    if (this.torpedoes.length) this.moveTorpedoes();
     this.tick++;
     this.time = this.tick * TICK;
     if (!this.result) this.judge();
@@ -217,7 +245,7 @@ export class World {
       // One snapshot per aircraft, shared by everyone who can see it and frozen so nobody can alter it.
       this.sightingsTick = this.tick;
       this.sightings = this.aircraft.filter((b) => b.status === 'alive').map((b) => ({
-        id: b.id, team: b.team, type: b.type, onDeck: b.deck < 0 ? -1 : this.ships[b.deck].id,
+        id: b.id, team: b.team, type: b.type, onDeck: b.deck < 0 ? -1 : this.ships[b.deck].id, wheels: b.gear > 0.5,
         position: Object.freeze({ ...b.position }), velocity: Object.freeze({ ...b.velocity }),
         forward: Object.freeze(rotate(b.rotation, v3(0, 0, -1))), up: Object.freeze(rotate(b.rotation, v3(0, 1, 0))),
       }));
@@ -232,6 +260,7 @@ export class World {
       if (s.id === a.id) return;
       const p = s.position, dx = p.x - x, dy = p.y - y, dz = p.z - z;
       const range = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (this.weather && range > 600 && range < VISUAL_RANGE && range > VISUAL_RANGE * this.weather.clearness(a.position, p, this.time)) return;
       const list = s.team === a.team ? friends : enemies, limit = s.team === a.team ? 12 : 20;
       if (range > VISUAL_RANGE || (list.length === limit && range >= ranges[list[limit - 1]])) return;
       // From the hangar the whole deck can be seen.
@@ -241,15 +270,63 @@ export class World {
       for (; k > 0 && ranges[list[k - 1]] > range; k--) list[k] = list[k - 1];
       list[k] = i;
     });
-    return [...friends, ...enemies].sort((p, q) => ranges[p] - ranges[q]).map((i) => ({ ...this.sightings[i], range: ranges[i] }));
+    const off = this.lost(a);
+    return [...friends, ...enemies].sort((p, q) => ranges[p] - ranges[q]).map((i) => {
+      const s = this.sightings[i];
+      return { ...s, range: ranges[i], ...(off ? { position: add(s.position, off) } : {}) };
+    });
   }
 
+  /** How far out a crew's idea of its own position is, or null if they know exactly where they are. */
+  private lost(a: Aircraft): Vec3 | null {
+    if (a.sortie === 0 || a.deck >= 0) return null;
+    let nearest = Infinity;
+    for (const s of this.ships) if (s.team === a.team && s.spec.flightDeck && s.health > 0) nearest = Math.min(nearest, hypot(s.position.x - a.position.x, s.position.z - a.position.z));
+    if (nearest <= BEACON || nearest === Infinity) return null;
+    return v3(a.drift.x * (nearest - BEACON), 0, a.drift.z * (nearest - BEACON));
+  }
+  /** Where a crew believes itself to be. */
+  believed(a: Aircraft): Vec3 { const off = this.lost(a); return off ? add(a.position, off) : { ...a.position }; }
+
+  /** An enemy ship as `observer` sees it: a silhouette, not a file card. */
+  private stranger(s: Ship, from: Vec3, observer: number): ShipContact {
+    const range = shipDistance(s, from), type = appearance(s.type, s.id, observer, range), spec: ShipSpec = SHIPS[type === 'unknown' ? 'cruiser' : type];
+    const guns = spec.lightGuns.length + spec.heavyGuns.length;
+    return {
+      id: s.id, team: s.team, type, position: { ...s.position }, velocity: { ...s.velocity }, range, health: 1, burning: this.time < s.burningUntil,
+      rotation: { ...s.rotation }, heading: s.heading, spec, holes: [], guns: { working: guns, total: guns },
+    };
+  }
   private shipContact(s: Ship, from: Vec3): ShipContact {
     return {
       id: s.id, team: s.team, type: s.type, position: { ...s.position }, velocity: { ...s.velocity }, range: shipDistance(s, from),
-      health: s.health, rotation: { ...s.rotation }, heading: s.heading, spec: s.spec,
+      health: s.health, burning: this.time < s.burningUntil, rotation: { ...s.rotation }, heading: s.heading, spec: s.spec,
       holes: s.holes.map(({ x, z }) => ({ x, z })), guns: { working: s.mounts.filter((m) => m.health > 0).length, total: s.mounts.length },
     };
+  }
+
+  private ownShips: ShipContact[] = [];
+  private ownShipsTick = -1;
+  private shipsInSight(a: Aircraft): ShipContact[] {
+    // As with aircraft, one snapshot per ship is shared by everyone.
+    if (this.ownShipsTick !== this.tick) {
+      this.ownShipsTick = this.tick;
+      this.ownShips = this.ships.map((s) => {
+        const c = this.shipContact(s, s.position);
+        for (const part of [c.position, c.velocity, c.rotation, c.guns, c.holes]) Object.freeze(part);
+        return c;
+      });
+    }
+    const list: ShipContact[] = [], sight = shipSight(a.position.y), off = this.lost(a);
+    for (const s of this.ships) {
+      if (s.health <= 0) continue;
+      const range = shipDistance(s, a.position), seen = range < sight && (range < 600 || !this.weather || range < sight * this.weather.clearness(a.position, s.position, this.time));
+      if (!seen && s.team !== a.team) continue;
+      const c = s.team === a.team ? { ...this.ownShips[s.id - SHIP_ID], range } : this.stranger(s, a.position, a.id * 64 + a.sortie);
+      if (seen && off) c.position = add(c.position, off);
+      list.push(c);
+    }
+    return list.sort((p, q) => p.range - q.range);
   }
 
   /** Put a message on the air. Oversized or unserialisable ones are lost. */
@@ -281,12 +358,18 @@ export class World {
     const near = (p: Vec3, range: number, s: Ship) => hypot(p.x - s.position.x, p.z - s.position.z) < range;
     return {
       time: this.time, wind: { ...this.wind }, radio: inbox, ships: ours.map((s) => this.shipContact(s, s.position)),
-      sighted: this.ships.filter((s) => s.team !== team && s.health > 0 && ours.some((o) => near(s.position, shipSight(300), o))).map((s) => this.shipContact(s, ours[0].position)),
+      sighted: this.ships.filter((s) => s.team !== team && s.health > 0 && ours.some((o) => near(s.position, shipSight(300), o))).map((s) => {
+        const o = ours.reduce((best, x) => (shipDistance(x, s.position) < shipDistance(best, s.position) ? x : best));
+        return this.stranger(s, o.position, o.id);
+      }),
+      torpedoes: this.torpedoes.filter((t) => t.team !== team && ours.some((o) => near(t.position, 2500, o))).map((t) => ({ position: { ...t.position }, velocity: { ...t.velocity } })),
+      banks: this.weather ? this.weather.banks.map((b) => ({ x: b.x + this.wind.x * this.time, z: b.z + this.wind.z * this.time, radius: b.radius })).filter((b) => near(v3(b.x, 0, b.z), 70000 + b.radius, ours[0])) : [],
+      cover: (x, z) => (this.weather && near(v3(x, 0, z), 70000, ours[0]) ? this.weather.cover(x, z, this.time) : 0),
       radar: this.aircraft.filter((a) => a.team !== team && a.status === 'alive' && a.position.y > RADAR.floor && ours.some((o) => o.type === 'carrier' && near(a.position, RADAR.range, o)))
         .map((a) => ({ x: Math.round(a.position.x / 500) * 500, z: Math.round(a.position.z / 500) * 500 })),
       aircraft: this.aircraft.filter((a) => a.team === team && (a.status === 'alive' || a.status === 'hangar')).map((a) => ({
-        id: a.id, type: a.type, position: { ...a.position }, velocity: { ...a.velocity }, onDeck: a.deck < 0 ? -1 : this.ships[a.deck].id,
-        below: a.status === 'hangar', ready: a.status === 'hangar' && this.time >= a.readyAt, gear: a.gear, rounds: a.rounds, bombs: a.bombs,
+        id: a.id, type: a.type, position: this.believed(a), velocity: { ...a.velocity }, onDeck: a.deck < 0 ? -1 : this.ships[a.deck].id,
+        below: a.status === 'hangar', ready: a.status === 'hangar' && this.time >= a.readyAt, arming: a.armedAt ? a.armedAt - this.time : 0, gear: a.gear, rounds: a.rounds, bombs: a.bombs,
         endurance: a.tank * a.spec.endurance, condition: Math.min(...COMPONENTS.map((c) => a.health[c])),
       })),
     };
@@ -323,19 +406,21 @@ export class World {
     const decisions: [Aircraft, Command][] = [];
     for (const a of this.aircraft) {
       if (a.status !== 'alive' && a.status !== 'hangar') continue;
+      const below = a.status === 'hangar';
+      if (below && (this.tick / CONTROL_INTERVAL + a.id) % BELOW !== 0) continue;
       let command: Command = {};
       try {
         const air = sub(a.velocity, this.wind);
         command = a.controller.update({
-          time: this.time, dt: CONTROL_INTERVAL * TICK, arenaRadius: this.arenaRadius, wind: { ...this.wind }, contacts: this.contactsFor(a),
+          time: this.time, dt: CONTROL_INTERVAL * TICK * (below ? BELOW : 1), arenaRadius: this.arenaRadius, wind: { ...this.wind }, contacts: this.contactsFor(a),
           radio: a.inbox.splice(0),
-          ships: this.ships.filter((s) => s.health > 0 && (s.team === a.team || shipDistance(s, a.position) < shipSight(a.position.y))).map((s) => this.shipContact(s, a.position)).sort((p, q) => p.range - q.range),
+          ships: this.shipsInSight(a), sky: { cover: this.weather?.cover(a.position.x, a.position.z, this.time) ?? 0, ...CLOUD },
           self: {
             id: a.id, team: a.team, type: a.type, spec: a.spec,
-            position: { ...a.position }, velocity: { ...a.velocity }, airVelocity: air, rotation: { ...a.rotation }, omega: { ...a.omega },
+            position: this.believed(a), velocity: { ...a.velocity }, airVelocity: air, rotation: { ...a.rotation }, omega: { ...a.omega },
             forward: rotate(a.rotation, v3(0, 0, -1)), up: rotate(a.rotation, v3(0, 1, 0)), right: rotate(a.rotation, v3(1, 0, 0)),
             speed: length(air), altitude: a.position.y, alpha: a.alpha, g: a.g, throttle: a.surfaces.throttle,
-            rounds: a.rounds, bombs: a.bombs, endurance: a.tank * a.spec.endurance, health: { ...a.health }, burning: a.burning,
+            rounds: a.rounds, bombs: a.bombs, claim: a.claim, endurance: a.tank * a.spec.endurance, health: { ...a.health }, burning: a.burning,
             gear: a.gear, flaps: a.flaps, hook: a.hook, onDeck: a.deck < 0 ? -1 : this.ships[a.deck].id, hooked: a.wire !== null,
             below: a.status === 'hangar', ready: a.status === 'hangar' && this.time >= a.readyAt,
           },
@@ -354,7 +439,12 @@ export class World {
       for (const k of ['fire', 'brakes', 'gear', 'hook'] as const) if (c[k] !== undefined) a.command[k] = c[k] === true;
       for (const k of ['drop', 'stow', 'raise'] as const) a.command[k] = c[k] === true;
       if (c.radio && this.time >= a.radioAt) { a.radioAt = this.time + RADIO.interval; this.transmit(a.team, a.id, c.radio); }
-      if (a.status === 'hangar' && a.command.raise && this.time >= a.readyAt) {
+      if (a.status === 'hangar' && a.spec.bombs && this.arming > 0 && this.time >= a.readyAt) {
+        if (c.arm === true && !a.bombs && !a.armedAt) a.armedAt = this.time + this.arming;
+        else if (c.arm === false && a.armedAt) a.armedAt = 0;
+        else if (c.arm === false && a.bombs) { this.disarm(a); a.readyAt = this.time + this.arming / 2; }
+      }
+      if (a.status === 'hangar' && a.command.raise && this.time >= a.readyAt && !a.armedAt) {
         const deck = this.ships[a.deck].spec.flightDeck!, lift = deck.elevators[deck.launchElevator];
         this.park(a, a.deck, lift.x, lift.z);
       }
@@ -426,7 +516,14 @@ export class World {
         }
       }
     });
-    if (was >= 0 && a.deck < 0 && a.status === 'alive') this.events.push({ kind: 'takeoff', time: this.time, id: a.id, ship: this.ships[was].id });
+    if (was >= 0 && a.deck < 0 && a.status === 'alive') {
+      if (a.position.y > 5) {
+        const wrong = () => (this.random() + this.random() + this.random() - 1.5) * 2 * NAVIGATION;
+        a.sortie++;
+        a.drift = { x: wrong(), z: wrong() };
+      }
+      this.events.push({ kind: 'takeoff', time: this.time, id: a.id, ship: this.ships[was].id });
+    }
     return { force, torque };
   }
 
@@ -459,7 +556,7 @@ export class World {
         }
       } else a.parked = null;
     }
-    if (h.engine > 0 && !a.parked) a.tank = Math.max(0, a.tank - ((0.3 + 1.4 * a.surfaces.throttle) * TICK) / a.spec.endurance);
+    if (h.engine > 0 && !a.parked) a.tank = Math.max(0, a.tank - ((0.3 + 1.4 * a.surfaces.throttle) * TICK) / ((0.3 + 1.4 * a.spec.cruiseThrottle) * a.spec.endurance));
     if (!a.parked) {
       const outside = this.meetShips(a);
       a.brakes = c.brakes && a.spec.hasDiveBrakes === true && a.deck < 0;
@@ -505,17 +602,25 @@ export class World {
     }
   }
 
+  private disarm(a: Aircraft): void { a.bombs = a.load = 0; }
+  private load(a: Aircraft): void {
+    a.bombs = a.spec.bombs?.count ?? 0;
+    a.load = a.spec.bombs ? a.spec.bombs.count * a.spec.bombs.mass : 0;
+  }
+
   private strikeBelow(a: Aircraft): void {
     a.status = 'hangar';
     a.parked = null;
+    a.claim = null;
+    // An aircraft that has not flown keeps what it carries and can come straight up again.
+    if (this.arming > 0 && a.tank > 0.97 && COMPONENTS.every((c) => a.health[c] === 1)) { a.readyAt = this.time + 30; return; }
     a.readyAt = this.time + this.turnaround;
     a.health = { engine: 1, controls: 1, fuel: 1, leftWing: 1, rightWing: 1, tail: 1 };
     a.burning = false;
     a.tank = 1;
     a.fuse = Infinity;
     a.rounds = a.spec.guns.positions.length * a.spec.guns.roundsPerGun;
-    a.bombs = a.spec.bombs?.count ?? 0;
-    a.load = a.spec.bombs ? a.spec.bombs.count * a.spec.bombs.mass : 0;
+    if (this.arming > 0) this.disarm(a); else this.load(a);
   }
 
   /** Splinters and fire around an explosion, which hurt whoever is parked nearby. */
@@ -533,10 +638,12 @@ export class World {
     a.command.drop = false;
     a.bombs--;
     a.load -= a.spec.bombs!.mass;
+    a.claim = null;
+    const torpedo = a.spec.bombs!.torpedo === true;
     const origin = add(a.position, rotate(a.rotation, v3(0, -1.2, 0)));
     // Bombs never leave the rack quite cleanly; from 700 m up this scatters them by some 40 m.
-    const wobble = () => (this.random() + this.random() + this.random() - 1.5) * BOMB_SCATTER * 2;
-    const bomb = { id: this.nextBomb++, owner: a.id, team: a.team, origin, velocity: add(a.velocity, v3(wobble(), 0, wobble())), born: this.time, position: origin };
+    const wobble = () => (this.random() + this.random() + this.random() - 1.5) * (torpedo ? 1.5 : BOMB_SCATTER * 2);
+    const bomb = { id: this.nextBomb++, owner: a.id, team: a.team, origin, velocity: add(a.velocity, v3(wobble(), 0, wobble())), born: this.time, position: origin, torpedo };
     this.bombs.push(bomb);
     this.events.push({ kind: 'drop', time: this.time, bomb: bomb.id, owner: a.id, origin, velocity: bomb.velocity });
   }
@@ -547,7 +654,10 @@ export class World {
       b.position = bombPosition(b.origin, b.velocity, this.time + TICK - b.born);
       const ship = this.ships.find((s) => insideShip(s, b.position));
       if (!ship && b.position.y > 0) { this.bombs[kept++] = b; continue; }
+      if (b.torpedo) { this.enterWater(b, ship === undefined); continue; }
       if (ship) this.bombShip(ship, b);
+      // From a dive bomber's cockpit a near miss, a wall of water beside the hull, looks much like a hit.
+      this.believe(b.owner, ship ? 0.9 : this.ships.some((s) => insideShip(s, b.position, 45)) ? 0.5 : 0);
       if (ship) this.blast(b.position, 38, 6, b);
       else for (const s of this.ships) if (insideShip(s, b.position, 14)) this.damageShip(s, 0.15, b);
       this.events.push({
@@ -555,6 +665,47 @@ export class World {
       });
     }
     this.bombs.length = kept;
+  }
+
+  private believe(owner: number, likely: number): void {
+    const a = this.aircraft[owner];
+    if (a.status === 'alive') a.claim = this.random() < likely ? 'hit' : 'miss';
+  }
+
+  /** A torpedo reaching the sea. Dropped too high or too fast, it breaks up. */
+  private enterWater(b: Bomb, water: boolean): void {
+    const flat = hypot(b.velocity.x, b.velocity.z);
+    if (!water || b.origin.y > TORPEDO.maxHeight || flat > TORPEDO.maxSpeed) {
+      this.events.push({ kind: 'impact', time: this.time, bomb: b.id, by: b.owner, target: null, position: { ...b.position, y: 0 } });
+      this.believe(b.owner, 0);
+      return;
+    }
+    const from = v3(b.position.x, -3, b.position.z);
+    this.torpedoes.push({ id: b.id, owner: b.owner, team: b.team, from, position: from, velocity: v3((b.velocity.x / flat) * TORPEDO.speed, 0, (b.velocity.z / flat) * TORPEDO.speed), born: this.time, dud: this.random() < TORPEDO.dud });
+    this.events.push({ kind: 'splash', time: this.time, target: b.owner, position: v3(from.x, 0, from.z) });
+  }
+  private moveTorpedoes(): void {
+    let kept = 0;
+    for (const t of this.torpedoes) {
+      const age = this.time + TICK - t.born;
+      t.position = addScaled(t.from, t.velocity, age);
+      // It takes a while to settle at its depth and arm itself.
+      const ship = age * TORPEDO.speed > 180 ? this.ships.find((s) => s.sunkAt === Infinity && Math.abs(s.position.x - t.position.x) < 140 && Math.abs(s.position.z - t.position.z) < 140 && insideShip(s, t.position)) : undefined;
+      if (!ship && age * TORPEDO.speed < TORPEDO.reach) { this.torpedoes[kept++] = t; continue; }
+      this.believe(t.owner, ship ? 0.9 : 0.15);
+      if (!ship || t.dud) continue;
+      this.damageShip(ship, TORPEDO.damage * (0.8 + 0.4 * this.random()) + this.tinder(ship) * 0.5, t);
+      this.events.push({ kind: 'impact', time: this.time, bomb: t.id, by: t.owner, target: ship.id, position: { ...t.position, y: 0 }, torpedo: true });
+    }
+    this.torpedoes.length = kept;
+  }
+
+  /** What fuel and explosives lying about add to a hit. */
+  private tinder(s: Ship): number {
+    const index = this.ships.indexOf(s);
+    let armed = 0;
+    for (const a of this.aircraft) if (a.deck === index && (a.status === 'alive' || a.status === 'hangar') && (a.bombs > 0 || a.armedAt)) armed++;
+    return Math.min(1.7, armed * 0.075);
   }
 
   /** A bomb going off aboard: hull damage, guns knocked out, a crater in the deck, and whatever was armed nearby. */
@@ -565,17 +716,14 @@ export class World {
       if (d < 30) this.hitGun(s, m, 2.6 * (1 - d / 30) * (0.5 + this.random()), b.owner);
     }
     if (s.spec.flightDeck) s.holes.push({ x: at.x, z: at.z, until: this.time + REPAIR_TIME });
-    let armed = 0;
+    const tinder = this.tinder(s);
     for (const a of this.aircraft) {
-      if (a.deck !== index || (a.status !== 'alive' && a.status !== 'hangar')) continue;
-      if (a.bombs > 0) armed++;
-      if (a.status === 'hangar' && this.random() < 0.12) {
+      if (a.deck === index && a.status === 'hangar' && this.random() < 0.12) {
         a.status = 'gone';
         this.events.push({ kind: 'destroyed', time: this.time, target: a.id, by: b.owner, cause: 'burned in the hangar' });
       }
     }
-    // Fuelled and armed aircraft aboard feed the fire.
-    this.damageShip(s, 0.8 + 0.4 * this.random() + Math.min(1.6, armed * 0.07), b);
+    this.damageShip(s, 0.8 + 0.4 * this.random() + tinder, b);
   }
   private hitGun(s: Ship, m: Mount, amount: number, by: number): void {
     if (m.health <= 0) return;
@@ -583,8 +731,9 @@ export class World {
     if (m.health <= 0) this.events.push({ kind: 'gun', time: this.time, ship: s.id, by, position: fromShip(s, m.offset) });
   }
 
-  private damageShip(s: Ship, amount: number, b: Bomb): void {
+  private damageShip(s: Ship, amount: number, b: { owner: number }): void {
     if (s.health <= 0) return;
+    if (amount > 0.5) s.burningUntil = this.time + FIRE_TIME;
     s.health = Math.max(0, s.health - amount / s.spec.toughness);
     if (s.health > 0) return;
     s.sunkAt = this.time;
@@ -599,7 +748,8 @@ export class World {
   /** Fire the ships' guns and burst any flak shells that are due. */
   private fireShips(): void {
     for (const s of this.ships) {
-      const targets = this.aircraft.filter((a) => a.status === 'alive' && a.team !== s.team);
+      const targets = this.aircraft.filter((a) => a.status === 'alive' && a.team !== s.team
+        && (!this.weather || a.position.y < CLOUD.base || Math.abs(a.position.x - s.position.x) > 6500 || this.weather.clearness(s.position, a.position, this.time) > 0.3));
       fireGuns(s, targets, this.time, this.random, {
         round: (origin, velocity) => {
           this.rounds.push({ owner: s.id, team: s.team, damage: LIGHT_GUN.damage, born: this.time, origin, velocity, position: { ...origin } });
@@ -812,16 +962,16 @@ export class World {
       else if (this.time >= this.timeLimit) finish(lead(alive) ?? lead(dealt, 0.1) ?? 'draw', 'time limit');
       return;
     }
-    // Fleet actions: lose all your carriers and you lose. Otherwise compare damage: a carrier is worth 20 aircraft.
+    // Fleet actions: lose all your carriers and you lose. Otherwise compare damage.
     const afloat = { red: 0, blue: 0 }, points = { red: 0, blue: 0 };
     for (const s of this.ships) {
       if (s.type === 'carrier' && s.health > 0) afloat[s.team]++;
-      points[s.team === 'red' ? 'blue' : 'red'] += (1 - s.health) * (s.type === 'carrier' ? 20 : 5);
+      points[s.team === 'red' ? 'blue' : 'red'] += (1 - s.health) * POINTS[s.type];
     }
     for (const a of this.aircraft) if (a.status === 'falling' || a.status === 'gone') points[a.team === 'red' ? 'blue' : 'red']++;
     const hadCarrier = (t: Team) => this.ships.some((s) => s.team === t && s.type === 'carrier');
     const lost = (t: Team) => hadCarrier(t) && afloat[t] === 0;
-    if (this.bombs.length > 0) return; // let bombs in the air land first
+    if (this.bombs.length > 0 || this.torpedoes.length > 0) return; // let bombs in the air land first
     // In a campaign, a strike already in the air still gets its chance after its own carriers have gone.
     const armed = (t: Team) => this.headquarters[t] !== undefined && this.aircraft.some((a) => a.team === t && a.status === 'alive' && a.deck < 0 && a.bombs > 0);
     if ((lost('red') && !armed('red')) || (lost('blue') && !armed('blue'))) finish(lost('red') && lost('blue') ? lead(points) ?? 'draw' : lost('red') ? 'blue' : 'red', lost('red') && lost('blue') ? 'all carriers sunk, decided on points' : 'carriers sunk');

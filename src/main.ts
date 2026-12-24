@@ -356,7 +356,7 @@ function showMenu(): void {
 interface Published { id: string; blue: string; red: string; seed: number; minutes: number; season: number }
 /** Recorded battles published with the game, each with its own link: /?battle=<id>, optionally &t=<minute>. */
 async function loadBattles(): Promise<Published[]> {
-  const list = (await (await fetch(`${import.meta.env.BASE_URL}battles/index.json`)).json()) as Published[];
+  const list = (await (await fetch(`${import.meta.env.BASE_URL}battles/index.json`)).json() as Published[]).filter((b) => b.season === SEASON); // older ones no longer replay
   for (const b of list) {
     const link = document.createElement('a'), length = document.createElement('span');
     link.href = `/?battle=${b.id}`;
@@ -365,15 +365,15 @@ async function loadBattles(): Promise<Published[]> {
     link.append(length);
     $('battles').append(link);
   }
+  $('battles').hidden = !list.length;
   return list;
 }
 const published = loadBattles().catch((error) => { console.error('No recorded battles:', error); return [] as Published[]; });
 
-/** Open a battle by its link. Battles from an earlier season play in that season's frozen viewer. */
+/** Open a battle by its link. */
 async function openBattle(id: string, minute: number): Promise<boolean> {
   const battle = (await published).find((b) => b.id === id);
   if (!battle) return false;
-  if (battle.season !== SEASON) { location.replace(`/seasons/${battle.season}/index.html${location.search}`); return true; }
   recordings.set(id, (await (await fetch(`${import.meta.env.BASE_URL}battles/${id}.json`)).json()) as Recording);
   battleName = id;
   document.title = `${battle.blue} against ${battle.red}, battle ${battle.seed}`;

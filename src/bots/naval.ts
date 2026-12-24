@@ -3,9 +3,10 @@ import {
 } from '../sim/controller.ts';
 import { atan2, cos, hypot, sin } from '../sim/exact.ts';
 import { addScaled, clamp, dot, normalize, sub, v3 } from '../sim/math.ts';
-import type { AircraftType } from '../sim/specs.ts';
+import type { Looks } from '../sim/ships.ts';
+import { type AircraftType, isFighter } from '../sim/specs.ts';
 import { avoidSea, avoidTraffic, steer } from './autopilot.ts';
-import { CLEAR, baseline } from './baseline.ts';
+import { CLEAR, UNDER_CLOUD, baseline, escape } from './baseline.ts';
 import { CarrierPilot, flyPath } from './carrier.ts';
 
 /*
@@ -16,12 +17,14 @@ export interface Spot { x: number; z: number }
 export type Task =
   | { task: 'search'; op: number; legs: Spot[]; alt: number }
   | { task: 'patrol'; op: number; alt: number }
-  /** `crew` lists the formation in order, leader first. */
-  | { task: 'strike'; op: number; crew: number[]; at: Spot; alt: number; target: Spot; aim: 'carriers' | 'escorts'; role: 'bomb' | 'escort' };
-export type ToAircraft = Task | { go: true } | { depart: number; target: Spot } | { target: Spot; op: number } | { recall: number } | { vector: Spot } | { home: number } | { stow: true };
+  /** `crew` lists one squadron in order, leader first. Squadrons of a strike fly separately, each in its own formation; escorts keep to the `with` squadron. */
+  | { task: 'strike'; op: number; crew: number[]; at: Spot; alt: number; target: Spot; aim: 'carriers' | 'escorts'; role: 'bomb' | 'escort'; with?: number[] };
+export type ToAircraft = Task | { go: true } | { arm: boolean } | { depart: number; target: Spot } | { target: Spot; op: number } | { recall: number } | { vector: Spot } | { home: number } | { stow: true };
 export type ToStaff =
-  | { saw: 'ships'; list: { t: 'carrier' | 'destroyer'; x: number; z: number; h: number; hp: number }[] }
+  | { saw: 'ships'; /** From how far away, metres. */ from: number; /** Heavy cloud overhead. */ cloud?: 1; list: { t: Looks; x: number; z: number; h: number; fire?: 1 }[] }
   | { saw: 'aircraft'; n: number; x: number; z: number }
+  /** What came of a bomb or torpedo, as far as its crew could tell, and what they took the ship for. */
+  | { claim: number; hit: boolean; on: Looks }
   | { off: number } | { attacking: number } | { nothing: number };
 
 export const CRUISE = 92;
@@ -39,6 +42,9 @@ class NavalAviator extends CarrierPilot {
   private homeId = -1;
   private stage: 'going' | 'forming' | 'outbound' | 'attack' | 'searching' | 'done' = 'going';
   private leg = 0;
+  /** Has looked these ships over and found nothing worth staying for. */
+  private dismissed = false;
+  private studied = 0;
   private attackSince = 0;
   private quietSince = 0;
   private searchSince = 0;
@@ -47,6 +53,12 @@ class NavalAviator extends CarrierPilot {
   private vector: { at: Spot; until: number } | null = null;
   private lastReport = -99;
   private lastPlanes = -99;
+  private lastLooks = '';
+  /** Flying below the cloud because there is too much of it to see through. */
+  private under = false;
+  private victim: Looks = 'unknown';
+  private claimed = true;
+  private arm: boolean | undefined;
   private outgoing: Transmission[] = [];
   private fighter: Controller;
   private readonly makeFighter: () => Controller;
@@ -65,6 +77,13 @@ class NavalAviator extends CarrierPilot {
     if (obs.self.onDeck < 0 && !obs.self.below) this.flown = true;
     const command = super.update(obs);
     if (obs.self.onDeck < 0 && !obs.self.below) this.lookout(obs);
+    if (command.drop) this.claimed = false;
+    if (obs.self.claim && !this.claimed) {
+      this.claimed = true;
+      if (this.task) this.outgoing.push({ to: HQ, body: { claim: this.task.op, hit: obs.self.claim === 'hit', on: this.victim } satisfies ToStaff });
+    }
+    this.under = obs.sky.cover > (this.under ? 0.2 : 0.5);
+    if (obs.self.below) command.arm = this.arm;
     const radio = this.outgoing.shift();
     return radio ? { ...command, radio } : command;
   }
@@ -72,6 +91,7 @@ class NavalAviator extends CarrierPilot {
   private hear(m: ToAircraft): void {
     if ('task' in m) { this.stand(); this.task = m; }
     else if ('go' in m) this.cleared = true;
+    else if ('arm' in m) this.arm = m.arm;
     else if ('depart' in m) { if (this.task?.op === m.depart && this.task.task === 'strike') { this.task.target = m.target; this.stage = 'outbound'; } }
     else if ('target' in m) { if (this.task?.op === m.op && this.task.task === 'strike') { this.task.target = m.target; if (this.stage === 'searching') this.stage = 'outbound'; } }
     else if ('recall' in m) { if (this.task?.op === m.recall) this.stage = 'done'; }
@@ -80,7 +100,7 @@ class NavalAviator extends CarrierPilot {
     else if ('stow' in m) { if (this.phase === 'spotted' && !this.task) this.phase = 'taxiing'; }
   }
   /** Forget the last mission. */
-  private stand(): void { this.task = null; this.cleared = false; this.stage = 'going'; this.leg = 0; this.attackSince = 0; this.seen = null; this.vector = null; this.fighter = this.makeFighter(); }
+  private stand(): void { this.task = null; this.arm = undefined; this.claimed = true; this.cleared = false; this.stage = 'going'; this.leg = 0; this.dismissed = false; this.studied = 0; this.attackSince = 0; this.seen = null; this.vector = null; this.fighter = this.makeFighter(); }
 
   protected override told(): boolean { return this.cleared && this.task !== null; }
   protected override chooseHome(obs: Observation): ShipContact | undefined {
@@ -92,31 +112,34 @@ class NavalAviator extends CarrierPilot {
     if (!this.task || this.stage === 'done') return true;
     const home = this.chooseHome(obs);
     const distance = home ? hypot(home.position.x - self.position.x, home.position.z - self.position.z) : 0;
-    if (self.endurance < (distance / (CRUISE - hypot(obs.wind.x, obs.wind.z))) * 1.2 + 600) return true;
+    if (self.endurance < (distance / (Math.min(84, self.spec.cruise) - hypot(obs.wind.x, obs.wind.z) * 0.7)) * 1.08 + 720) return true;
     // Get out from under the guns, low and fast, before thinking about the way home.
     const danger = obs.ships.find((s) => s.team !== self.team && s.range < CLEAR);
     if (danger && this.stage === 'attack') return false;
     const h = self.health;
     if (Math.min(h.engine, h.controls, h.leftWing, h.rightWing, h.tail) < 0.4) return true;
-    if (this.type === 'dauntless') return this.task.task === 'strike' && self.bombs === 0;
+    if (!isFighter(this.type)) return this.task.task === 'strike' && self.bombs === 0;
     return self.rounds < self.spec.guns.positions.length * self.spec.guns.roundsPerGun * 0.08;
   }
 
   /** Report ships the moment they are seen, then keep the plot fresh; mention big groups of aircraft too. */
   private lookout(obs: Observation): void {
     // In a formation only the first few speak; thirty pilots saying the same thing helps nobody.
-    if (this.task?.task === 'strike' && this.task.crew.indexOf(obs.self.id) > 1) return;
+    if (this.task?.task === 'strike' && (this.task.role === 'escort' || this.task.crew.indexOf(obs.self.id) > 1)) return;
     const ships = obs.ships.filter((s) => s.team !== obs.self.team);
-    if (ships.length && obs.time > this.lastReport + 45) {
+    // A report goes in at once when the ships turn out to be something else, and now and then otherwise.
+    const looks = ships.map((s) => s.type).sort().join();
+    if (ships.length && obs.time > this.lastReport + (looks === this.lastLooks ? 45 : 15)) {
       this.lastReport = obs.time;
+      this.lastLooks = looks;
       const round = (v: number) => Math.round(v / 100) * 100;
       this.outgoing.push({ to: HQ, body: {
-        saw: 'ships', list: [...ships].sort((a, b) => Number(b.type === 'carrier') - Number(a.type === 'carrier')).slice(0, 9)
-          .map((s) => ({ t: s.type, x: round(s.position.x), z: round(s.position.z), h: Math.round(((s.heading * 180) / Math.PI + 720) % 360), hp: Math.round(s.health * 10) / 10 })),
+        saw: 'ships', from: round(ships[0].range), ...(obs.sky.cover > 0.5 ? { cloud: 1 as const } : {}), list: [...ships].sort((a, b) => Number(b.type === 'carrier') - Number(a.type === 'carrier')).slice(0, 12)
+          .map((s) => ({ t: s.type, x: round(s.position.x), z: round(s.position.z), h: Math.round(((s.heading * 180) / Math.PI + 720) % 360), ...(s.burning ? { fire: 1 as const } : {}) })),
       } satisfies ToStaff });
     }
     const planes = obs.contacts.filter((c) => c.team !== obs.self.team);
-    if (planes.length >= 3 && obs.time > this.lastPlanes + 60) {
+    if (planes.length >= 3 && obs.time > this.lastPlanes + 240) {
       this.lastPlanes = obs.time;
       this.outgoing.push({ to: HQ, body: { saw: 'aircraft', n: planes.length, x: Math.round(planes[0].position.x), z: Math.round(planes[0].position.z) } satisfies ToStaff });
     }
@@ -130,7 +153,7 @@ class NavalAviator extends CarrierPilot {
     return { gear: false, flaps: 0, hook: false, fire: false, brakes: false, ...command };
   }
 
-  private flyTo(obs: Observation, to: Spot, altitude: number, speed = CRUISE): Command {
+  private flyTo(obs: Observation, to: Spot, altitude: number, speed = obs.self.spec.cruise): Command {
     const { self } = obs, dx = to.x - self.position.x, dz = to.z - self.position.z, d = hypot(dx, dz) || 1;
     const track = v3((dx / d) * speed + obs.wind.x, 0, (dz / d) * speed + obs.wind.z);
     const command = flyPath(self, obs.wind, track, clamp((altitude - self.altitude) * 0.1, -9, 6), speed, 2);
@@ -145,19 +168,27 @@ class NavalAviator extends CarrierPilot {
   private search(obs: Observation, task: Task & { task: 'search' }): Command {
     const { self } = obs;
     const found = obs.ships.filter((s) => s.team !== self.team);
-    if (found.length) {
+    // Once everything has been recognised and there is no carrier, report it and carry on looking for one.
+    const promising = found.some((s) => s.type === 'carrier' || s.type === 'unknown');
+    if (found.some((s) => s.type === 'carrier')) this.dismissed = false;
+    this.studied = found.length && !promising ? this.studied + obs.dt : 0;
+    if (this.studied > 90) this.dismissed = true;
+    if (found.length && !this.dismissed) {
       // Shadow from a distance for as long as the fuel lasts: a fresh position is worth more than one more attacker.
-      const s = found[0], away = normalize(v3(self.position.x - s.position.x, 0, self.position.z - s.position.z));
-      const orbit = v3(s.position.x + away.x * 17000 - away.z * 6000, 0, s.position.z + away.z * 17000 + away.x * 6000);
-      return this.flyTo(obs, orbit, 2600);
+      // Close in, though not too close, until every ship has been recognised.
+      const s = found[0], stand = found.some((f) => f.type === 'unknown') ? 9500 : 14500, away = normalize(v3(self.position.x - s.position.x, 0, self.position.z - s.position.z));
+      const orbit = v3(s.position.x + away.x * stand - away.z * 5000, 0, s.position.z + away.z * stand + away.x * 5000);
+      return this.flyTo(obs, orbit, this.below(2600));
     }
-    const threat = obs.contacts.find((c) => c.team !== self.team && c.type !== 'dauntless' && c.range < 2500);
-    if (threat && self.type !== 'dauntless') return this.fighter.update(obs);
+    const threat = obs.contacts.find((c) => c.team !== self.team && isFighter(c.type) && c.range < 2500);
+    if (threat && isFighter(self.type)) return this.fighter.update(obs);
     const next = task.legs[this.leg];
-    if (!next) { this.outgoing.push({ to: HQ, body: { nothing: task.op } satisfies ToStaff }); this.stage = 'done'; return {}; }
+    if (!next) { this.outgoing.push({ to: HQ, body: { nothing: task.op } satisfies ToStaff }); this.stage = 'done'; return this.flyTo(obs, addScaled(self.position, self.forward, 9000), this.below(task.alt)); }
     if (this.near(self, next, 1500)) this.leg++;
-    return this.flyTo(obs, next, task.alt);
+    return this.flyTo(obs, next, this.below(task.alt));
   }
+  /** The height to fly at: as planned, or under the cloud if there is too much of it. */
+  private below(altitude: number): number { return this.under ? Math.min(altitude, UNDER_CLOUD) : altitude; }
 
   private patrol(obs: Observation, task: Task & { task: 'patrol' }): Command {
     const { self } = obs;
@@ -173,10 +204,10 @@ class NavalAviator extends CarrierPilot {
     }
     if (this.vector) {
       if (this.near(self, this.vector.at, 2500)) this.vector = null;
-      else return this.flyTo(obs, this.vector.at, Math.max(task.alt, 2500), 125);
+      else return this.flyTo(obs, this.vector.at, this.below(Math.max(task.alt, 2500)), 125);
     }
     const angle = obs.time * 0.028 + (this.id * 2.4);
-    return this.flyTo(obs, v3(station.x + sin(angle) * 3500, 0, station.z - cos(angle) * 3500), task.alt + (this.id % 4) * 60);
+    return this.flyTo(obs, v3(station.x + sin(angle) * 3500, 0, station.z - cos(angle) * 3500), this.below(task.alt) + (this.id % 4) * 20);
   }
 
   private strike(obs: Observation, task: Task & { task: 'strike' }): Command {
@@ -186,14 +217,19 @@ class NavalAviator extends CarrierPilot {
     if (this.stage === 'going') { this.stage = 'forming'; this.outgoing.push({ to: HQ, body: { off: task.op } satisfies ToStaff }); }
 
     if (this.stage === 'forming') {
-      const angle = obs.time * (CRUISE / 1700) + index * 0.12;
-      return this.flyTo(obs, v3(task.at.x + sin(angle) * 1700, 0, task.at.z - cos(angle) * 1700), task.alt * 0.55 + (index % 8) * 40);
+      const angle = obs.time * (self.spec.cruise / 1700) + index * 0.12 + (task.role === 'escort' ? 2 : 0);
+      return this.flyTo(obs, v3(task.at.x + sin(angle) * 1700, 0, task.at.z - cos(angle) * 1700), Math.min(task.alt * 0.55, this.under ? 300 : 9999) + (index % 8) * (this.under ? 20 : 40) - (task.alt < 2000 ? 250 : 0));
     }
     if (enemyShips.length) this.seen = { x: enemyShips[0].position.x, z: enemyShips[0].position.z };
-    const prey = enemyShips.some((s) => s.type === (task.aim === 'carriers' ? 'carrier' : 'destroyer'));
+    const prey = enemyShips.some((s) => (task.aim === 'carriers' ? s.type === 'carrier' : s.type !== 'carrier' && s.type !== 'unknown'));
     // Sighting an escort first is usual: press on towards it until the ships that matter come into view.
-    if (enemyShips.length && !prey && this.stage === 'outbound' && this.seen) return this.keepFormation(obs, task, index, this.seen);
-    if (this.stage !== 'attack' && this.stage !== 'done' && (prey || (enemyShips.length && this.stage === 'searching' && obs.time - this.searchSince > 180))) {
+    if (enemyShips.length && !prey && this.stage === 'outbound' && this.seen) {
+      if (enemyShips[0].range > 6500 || enemyShips.some((s) => s.type === 'unknown')) return this.keepFormation(obs, task, index, this.seen);
+      // Close enough to be sure: the ships that matter are not here. Look round for them before settling for these.
+      this.stage = 'searching';
+      this.searchSince = obs.time;
+    }
+    if (this.stage !== 'attack' && this.stage !== 'done' && (prey || (enemyShips.length && this.stage === 'searching' && obs.time - this.searchSince > 240))) {
       this.stage = 'attack';
       this.attackSince = this.quietSince = obs.time;
       if (index === 0 || index === 1) this.outgoing.push({ to: HQ, body: { attacking: task.op } satisfies ToStaff });
@@ -205,19 +241,23 @@ class NavalAviator extends CarrierPilot {
         this.stage = 'searching';
         this.searchSince = obs.time;
         if (this.seen) task.target = this.seen;
-        return this.flyTo(obs, task.target, task.alt);
+        return this.flyTo(obs, task.target, this.below(task.alt));
       }
-      if (task.role === 'bomb') return this.fighter.update({ ...obs, ships: this.pickTargets(obs, enemyShips, task, index) });
+      if (task.role === 'bomb') {
+        const ships = this.pickTargets(obs, enemyShips, task, index);
+        if (self.bombs > 0) this.victim = ships.find((s) => s.team !== self.team)?.type ?? 'unknown';
+        return this.fighter.update({ ...obs, ships });
+      }
       // Escorts fight whatever threatens the bombers; with nothing to fight they shoot up the gun positions.
       if (enemies.some((c) => c.range < 7000)) { this.quietSince = obs.time; return this.fighter.update(obs); }
       if (obs.time - this.attackSince > 420 || (obs.time - this.quietSince > 60 && !enemyShips.length)) this.stage = 'done';
       const ship = this.pickTargets(obs, enemyShips, task, index).find((s) => s.team !== self.team);
       if (ship) return this.strafe(obs, ship);
-      return this.flyTo(obs, task.target, task.alt);
+      return this.flyTo(obs, task.target, this.below(task.alt));
     }
     // On the way, escorts take on fighters that come close and leave everyone else alone. Chasing the enemy's own
     // strike would mean leaving these bombers naked.
-    if (task.role === 'escort' && enemies.some((c) => c.type !== 'dauntless' && c.range < 2800)) return this.fighter.update({ ...obs, contacts: obs.contacts.filter((c) => c.team === self.team || c.type !== 'dauntless') });
+    if (task.role === 'escort' && enemies.some((c) => isFighter(c.type) && c.range < 5000)) return this.fighter.update({ ...obs, contacts: obs.contacts.filter((c) => c.team === self.team || isFighter(c.type)) });
 
     if (this.stage === 'outbound') {
       if (this.near(self, task.target, 3000)) { this.stage = 'searching'; this.searchSince = obs.time; }
@@ -226,7 +266,7 @@ class NavalAviator extends CarrierPilot {
     // Nothing where the enemy was supposed to be: spiral outwards for a while, then give up.
     const t = obs.time - this.searchSince;
     if (t > 600) { this.stage = 'done'; this.outgoing.push({ to: HQ, body: { nothing: task.op } satisfies ToStaff }); }
-    const r = 5000 + t * 32, a = (t * CRUISE) / Math.max(r, 5000);
+    const r = 5000 + t * 32, a = (t * self.spec.cruise) / Math.max(r, 5000);
     return this.keepFormation(obs, task, index, { x: task.target.x + sin(a) * r, z: task.target.z - cos(a) * r });
   }
 
@@ -235,24 +275,30 @@ class NavalAviator extends CarrierPilot {
   private leave(obs: Observation): Command {
     const { self } = obs, ship = obs.ships.find((s) => s.team !== self.team);
     if (!ship) return this.flyTo(obs, addScaled(self.position, self.velocity, 60), 400, 125);
-    const away = normalize(v3(self.position.x - ship.position.x + self.velocity.x * 5, 0, self.position.z - ship.position.z + self.velocity.z * 5)), weave = sin(obs.time * 1.3) * 0.35;
-    const out = normalize(v3(away.x - away.z * weave, clamp((140 - self.altitude) / 400, -0.15, 0.3), away.z + away.x * weave));
-    return { ...steer(self, avoidSea(self, avoidTraffic(self, obs.contacts, out), 80), { maxG: 6 }), throttle: 1 };
+    return escape(obs, ship);
   }
 
   /** The leader navigates. Everyone else keeps station on the first member of the crew they can see. */
   private keepFormation(obs: Observation, task: Task & { task: 'strike' }, index: number, to: Spot): Command {
-    const { self } = obs;
+    const { self } = obs, cruise = self.spec.cruise;
     let guide: Contact | undefined, place = 0;
     for (let i = 0; i < index && !guide; i++) { guide = obs.contacts.find((c) => c.id === task.crew[i] && c.onDeck < 0 && c.range < 9000); place = i; }
-    const altitude = task.alt + (task.role === 'escort' ? 500 : 0);
+    const altitude = this.below(task.alt);
+    if (!guide && task.with) {
+      // The first escort in sight of the squadron it protects stays just above it, weaving to match its speed.
+      const ward = obs.contacts.find((c) => task.with!.includes(c.id) && c.onDeck < 0);
+      if (ward) {
+        const course = normalize(v3(ward.velocity.x, 0, ward.velocity.z)), swing = sin(obs.time * 0.12) * 900, lead = ward.range > 2500 ? 1500 : 500;
+        return this.flyTo(obs, v3(ward.position.x + course.x * lead - course.z * swing, 0, ward.position.z + course.z * lead + course.x * swing), this.under ? altitude : ward.position.y + 500, ward.range > 2500 ? 120 : cruise);
+      }
+    }
     // Leading: go a little slowly so that others can catch up.
-    if (!guide) return this.flyTo(obs, to, altitude, CRUISE - 6);
+    if (!guide) return this.flyTo(obs, to, altitude, cruise - 5);
     const mine = slot(index), theirs = slot(place);
     const course = normalize(v3(guide.velocity.x, 0, guide.velocity.z)), right = v3(-course.z, 0, course.x);
     const spot = addScaled(addScaled(guide.position, right, mine.right - theirs.right), course, theirs.back - mine.back);
     const off = sub(spot, self.position), along = dot(off, course), across = dot(off, right);
-    if (hypot(along, across) > 2500) return this.flyTo(obs, addScaled(spot, guide.velocity, 12), altitude, 120);
+    if (hypot(along, across) > 2500) return this.flyTo(obs, addScaled(spot, guide.velocity, 12), altitude, cruise * 1.3);
     const want = addScaled(addScaled(v3(guide.velocity.x, 0, guide.velocity.z), course, clamp(along * 0.07, -22, 38)), right, clamp(across * 0.09, -28, 28));
     const climb = clamp((guide.position.y + theirs.down - mine.down - self.altitude) * 0.12 + guide.velocity.y, -9, 7);
     return this.dodge(obs, flyPath(self, obs.wind, want, climb, hypot(want.x - obs.wind.x, want.z - obs.wind.z), 2));
@@ -260,8 +306,7 @@ class NavalAviator extends CarrierPilot {
 
   /** Share the targets out between the attackers instead of all diving on the nearest ship. */
   private pickTargets(obs: Observation, enemy: ShipContact[], task: Task & { task: 'strike' }, index: number): ShipContact[] {
-    const type = task.aim === 'carriers' ? 'carrier' : 'destroyer';
-    const wanted = enemy.filter((s) => s.type === type).sort((a, b) => a.id - b.id), pool = wanted.length ? wanted : [...enemy].sort((a, b) => a.id - b.id);
+    const wanted = enemy.filter((s) => (task.aim === 'carriers' ? s.type === 'carrier' : s.type !== 'carrier')).sort((a, b) => a.id - b.id), pool = wanted.length ? wanted : [...enemy].sort((a, b) => a.id - b.id);
     const chosen = pool[Math.floor(index / 3) % Math.max(pool.length, 1)];
     return [...obs.ships.filter((s) => s.team === obs.self.team), ...(chosen ? [chosen] : [])];
   }

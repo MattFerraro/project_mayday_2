@@ -6,7 +6,7 @@ import type { ShipType } from '../sim/ships.ts';
 import type { AircraftType } from '../sim/specs.ts';
 import { type Aircraft, type SimEvent, TICK, type World } from '../sim/world.ts';
 import { type AircraftModel, buildModels } from './aircraftModels.ts';
-import { shared } from './glsl.ts';
+import { shared, showWeather } from './glsl.ts';
 import { MAX_WAKES, wakes } from './environment.ts';
 import { Particles } from './particles.ts';
 import { buildShips } from './shipModels.ts';
@@ -150,9 +150,9 @@ export class BattleView {
       const m = this.models[type];
       return new Fleet([m.airframe, m.propeller, m.glass, m.propDisc, m.gear, m.hook], [painted, painted, glass, disc, painted, painted], 300);
     };
-    this.fleets = { wildcat: make('wildcat'), zero: make('zero'), dauntless: make('dauntless') };
+    this.fleets = { wildcat: make('wildcat'), zero: make('zero'), dauntless: make('dauntless'), devastator: make('devastator') };
     const hulls = buildShips();
-    this.ships = { carrier: new Fleet([hulls.carrier], [hullPaint], 8), destroyer: new Fleet([hulls.destroyer], [hullPaint], 32) };
+    this.ships = { carrier: new Fleet([hulls.carrier], [hullPaint], 8), destroyer: new Fleet([hulls.destroyer], [hullPaint], 32), cruiser: new Fleet([hulls.cruiser], [hullPaint], 16), oiler: new Fleet([hulls.oiler], [hullPaint], 8) };
     for (const f of Object.values(this.fleets)) {
       f.meshes[0].castShadow = f.meshes[0].receiveShadow = true;
       f.meshes[1].castShadow = f.meshes[4].castShadow = f.meshes[4].receiveShadow = true;
@@ -175,6 +175,7 @@ export class BattleView {
   reset(world: World): void {
     this.world = world;
     shared.uWind.value.set(world.wind.x || 2, 0, world.wind.z || (world.wind.x ? 0 : 1));
+    showWeather(world.weather);
     this.particles.clear();
     this.tracks = world.aircraft.map((a) => ({
       pose: { position: new THREE.Vector3(a.position.x, a.position.y, a.position.z), rotation: new THREE.Quaternion(a.rotation.x, a.rotation.y, a.rotation.z, a.rotation.w) },
@@ -197,6 +198,9 @@ export class BattleView {
     for (const e of world.events) this.effect(world, e);
     if (world.tick % 5 === 0) for (const a of world.aircraft) if (a.status !== 'gone' && a.status !== 'hangar') this.trails(world, a);
     if (world.tick % 24 === 0) this.shipSmoke(world);
+    // A line of bubbles is all there is to see of a torpedo.
+    if (world.tick % 10 === 0) for (const t of world.torpedoes)
+      this.particles.puff(world.time, { position: v3(t.position.x + Math.random() - 0.5, 0.25, t.position.z + Math.random() - 0.5), life: 45, size: [0.9, 3.4], shade: 0.95, opacity: 0.5, drag: 20 });
   }
 
   private burst(time: number, at: Vec3, velocity: Vec3, count: number, spread: number, make: (i: number) => Omit<Parameters<Particles['puff']>[1], 'position' | 'velocity'>): void {
@@ -247,8 +251,8 @@ export class BattleView {
         this.column(t, e.position, 1);
         break;
       case 'impact':
-        if (e.target === null) this.column(t, e.position, 1.7);
-        else {
+        if (e.target === null || e.torpedo) this.column(t, e.position, e.torpedo ? 2.6 : 1.7);
+        if (e.target !== null) {
           this.burst(t, e.position, v3(0, 22, 0), 12, 34, () => ({ life: 1.3 + r(), size: [4, 15 + r() * 8], shade: 0.1, opacity: 1, heat: 22 + r() * 10, drag: 2.2 }));
           this.burst(t, e.position, v3(0, 16, 0), 16, 20, () => ({ life: 12 + r() * 10, size: [6, 26 + r() * 16], shade: 0.04 + r() * 0.04, opacity: 0.95, heat: 3, drag: 1.1, rise: 5 }));
           for (let i = 0; i < 8; i++) this.debris(t, e.position, v3((r() - 0.5) * 80, 30 + r() * 60, (r() - 0.5) * 80));
@@ -310,8 +314,8 @@ export class BattleView {
         for (let i = 0; i < 5; i++)
           this.particles.puff(world.time - i * 0.04, { position: fromShip(s, v3(-1.5, s.spec.flightDeck.height + 0.15, -115)), velocity: { ...s.velocity }, life: 3, size: [0.1, 0.9], shade: 0.95, opacity: 0.22, drag: 5, rise: 0.1 });
       const sunkFor = world.time - s.sunkAt;
-      if (s.health > 0.92 || sunkFor > 70) continue;
-      const damage = 1 - s.health, big = s.type === 'carrier' ? 1 : 0.55;
+      if ((s.health > 0 && world.time > s.burningUntil) || sunkFor > 70) continue;
+      const damage = 1 - s.health, big = s.type === 'carrier' || s.type === 'oiler' ? 1 : 0.55;
       for (let i = 0; i < 1 + Math.round(damage * 3); i++) {
         const place = ((s.id * 37 + i * 61) % 100) / 100 - 0.5;
         const at = add(s.position, rotate(s.rotation, v3(0, s.spec.deck * 0.9, place * s.spec.length * 0.6)));
@@ -384,7 +388,7 @@ export class BattleView {
     world.bombs.slice(0, 200).forEach((b, i) => {
       const fall = v3(b.velocity.x, b.velocity.y - 9.81 * (world.time - b.born), b.velocity.z);
       q.setFromUnitVectors(new THREE.Vector3(0, 0, -1), new THREE.Vector3(fall.x, fall.y, fall.z).normalize());
-      this.bombs.setMatrixAt(i, new THREE.Matrix4().compose(new THREE.Vector3(b.position.x, b.position.y, b.position.z), q, one));
+      this.bombs.setMatrixAt(i, new THREE.Matrix4().compose(new THREE.Vector3(b.position.x, b.position.y, b.position.z), q, b.torpedo ? new THREE.Vector3(1.25, 1.25, 3) : one));
     });
     this.bombs.instanceMatrix.needsUpdate = true;
 

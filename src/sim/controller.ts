@@ -1,6 +1,6 @@
 import type { Quat, Vec3 } from './math.ts';
 import type { AircraftSpec, AircraftType, Component } from './specs.ts';
-import type { ShipSpec, ShipType } from './ships.ts';
+import type { Looks, ShipSpec } from './ships.ts';
 
 export type Team = 'red' | 'blue';
 
@@ -34,6 +34,8 @@ export interface Command {
   stow?: boolean;
   /** While in the hangar and ready: come back up. Whoever is on the lift at the time gets hurt, so look first. */
   raise?: boolean;
+  /** In the hangar: true loads fuel and a bomb or torpedo, false takes them out again. Both take time. */
+  arm?: boolean;
   radio?: Transmission;
 }
 
@@ -49,17 +51,25 @@ export interface Contact {
   range: number;
   /** Id of the ship whose deck it is standing on, or -1. */
   onDeck: number;
+  /** Wheels lowered. */
+  wheels: boolean;
 }
 
-/** Your own ships are always known. Enemy ships appear only when this aircraft can see them. */
+/**
+ * Your own ships are always known. Enemy ships appear only when this aircraft can see them, and as what they look like:
+ * far off that is 'unknown', nearer it is an opinion that may be wrong, and only close in is it certain.
+ */
 export interface ShipContact {
   id: number;
   team: Team;
-  type: ShipType;
+  type: Looks;
   position: Vec3;
   velocity: Vec3;
   range: number;
+  /** Own ships only: always 1 for the enemy, whose condition can only be guessed at. */
   health: number;
+  /** Smoke and flames. */
+  burning: boolean;
   rotation: Quat;
   /** Compass heading, radians clockwise from north (-z). */
   heading: number;
@@ -94,6 +104,8 @@ export interface SelfState {
   throttle: number;
   rounds: number;
   bombs: number;
+  /** What the crew believe came of the bomb or torpedo they last dropped. Crews are optimists. */
+  claim: 'hit' | 'miss' | null;
   /** Seconds of flight left at cruising power. */
   endurance: number;
   /** Condition of each component, 1 = undamaged, 0 = gone. */
@@ -108,10 +120,15 @@ export interface SelfState {
   hooked: boolean;
   /** In a carrier's hangar. */
   below: boolean;
-  /** When below: whether repairs and rearming are finished. */
+  /** When below: whether it could be brought up now. A bomber may be ready without a bomb. */
   ready: boolean;
 }
 
+/**
+ * Out of sight of home, positions are only as good as the navigator. Every position here, including the aircraft's own,
+ * is off by the same few kilometres, so what is in sight is in the right place relative to the aircraft. The error grows
+ * with distance from the nearest own carrier and is gone within range of its homing beacon.
+ */
 export interface Observation {
   time: number;
   /** Seconds since this controller was last called. */
@@ -125,6 +142,8 @@ export interface Observation {
   ships: ShipContact[];
   /** Where the air is going, metres per second. */
   wind: Vec3;
+  /** Cloud cover at this spot, 0 clear to 1 solid, and the heights between which it lies. Nothing can be seen through solid cloud. */
+  sky: { cover: number; base: number; top: number };
   /** Radius of the battle area around the origin. */
   arenaRadius: number;
 }
@@ -147,7 +166,7 @@ export type Captain = (view: CaptainView) => Record<number, number>;
 
 export interface OwnAircraft {
   id: number; type: AircraftType; position: Vec3; velocity: Vec3; onDeck: number; below: boolean; ready: boolean;
-  gear: number; rounds: number; bombs: number; endurance: number; /** Worst component, 0..1. */ condition: number;
+  gear: number; rounds: number; bombs: number; endurance: number; /** Seconds until arming finishes; 0 if it is not being armed. */ arming: number; /** Worst component, 0..1. */ condition: number;
 }
 /** What a team's headquarters knows. Everything about the enemy comes by radio, radar or lookout. */
 export interface HeadquartersView {
@@ -157,9 +176,15 @@ export interface HeadquartersView {
   ships: ShipContact[];
   /** Enemy ships in sight of our own ships. */
   sighted: ShipContact[];
+  /** Positions are where each crew believes itself to be. */
   aircraft: OwnAircraft[];
   /** Enemy aircraft on radar: rough positions only, and nothing that flies low. */
   radar: { x: number; z: number }[];
+  /** Torpedoes running near our ships. */
+  torpedoes: { position: Vec3; velocity: Vec3 }[];
+  /** Cloud banks within about 70 km of our ships, and the cover over a given spot near them. */
+  banks: { x: number; z: number; radius: number }[];
+  cover: (x: number, z: number) => number;
   radio: RadioMessage[];
 }
 export interface HeadquartersCommand { /** Ordered heading by ship id. */ helm?: Record<number, number>; radio?: Transmission[] }

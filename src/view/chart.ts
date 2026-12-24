@@ -1,5 +1,7 @@
 import type { Aim } from './command.ts';
-import type { Staff } from '../command/staff.ts';
+import { type Staff, describe } from '../command/staff.ts';
+import { isFighter } from '../sim/specs.ts';
+import { MAP, type Weather } from '../sim/weather.ts';
 import type { Team } from '../sim/controller.ts';
 import { RADAR, type World } from '../sim/world.ts';
 import { TEAM_COLORS } from './battleView.ts';
@@ -14,6 +16,7 @@ export class Chart {
   /** Set to one team to show only what that team knows. */
   side: Team | null = null;
   aim: Aim | null = null;
+  private sky: { of: Weather; image: HTMLCanvasElement } | null = null;
   private frame = { cx: 0, cz: 0, k: 1, w: 1, h: 1 };
   constructor(canvas: HTMLCanvasElement) { this.canvas = canvas; }
   reset(): void { this.trails.clear(); this.trailAt = 0; }
@@ -39,11 +42,12 @@ export class Chart {
     const mine = world.ships.filter((s) => !side || s.team === side).map((s) => s.position);
     const fit = [...mine, ...known], big = w > 500, xs = fit.map((s) => s.x), zs = fit.map((s) => s.z);
     const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cz = (Math.min(...zs) + Math.max(...zs)) / 2;
-    const span = Math.max(Math.max(...xs) - Math.min(...xs), (Math.max(...zs) - Math.min(...zs)) * (w / h), side ? 175000 * Math.max(1, w / h) : 40000) * 1.35;
+    const span = Math.max(Math.max(...xs) - Math.min(...xs), (Math.max(...zs) - Math.min(...zs)) * (w / h), side ? 250000 * Math.max(1, w / h) : 40000) * 1.35;
     const k = w / (side ? Math.max(span / 1.35, 0) * 1.2 : span);
     this.frame = { cx, cz, k, w, h };
     const at = (p: { x: number; z: number }) => [w / 2 + (p.x - cx) * k, h / 2 + (p.z - cz) * k] as const;
 
+    if (world.weather) this.clouds(g, world, at, k);
     g.lineWidth = 1;
     g.strokeStyle = 'rgba(243,239,226,.10)';
     for (let i = Math.ceil((cx - span / 2) / 20000); i * 20000 < cx + span / 2; i++) { const [x] = at({ x: i * 20000, z: 0 }); g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
@@ -64,17 +68,18 @@ export class Chart {
       if (trail) { g.strokeStyle = color; g.globalAlpha = 0.35; g.beginPath(); trail.forEach((p, i) => { const [a, b] = at(p); if (i) g.lineTo(a, b); else g.moveTo(a, b); }); g.stroke(); g.globalAlpha = 1; }
       if (s.type === 'carrier' && s.health > 0) { g.strokeStyle = color; g.globalAlpha = 0.16; g.beginPath(); g.arc(x, y, RADAR.range * k, 0, 7); g.stroke(); g.globalAlpha = 1; }
       g.save(); g.translate(x, y); g.rotate(s.heading);
-      const l = s.type === 'carrier' ? 8 : 4.5, b = s.type === 'carrier' ? 2.6 : 1.4;
+      const l = s.type === 'carrier' ? 8 : s.type === 'destroyer' ? 4 : 6, b = s.type === 'carrier' ? 2.6 : s.type === 'oiler' ? 2.2 : 1.4;
       if (s.health > 0) { g.fillStyle = color; g.beginPath(); g.moveTo(0, -l); g.lineTo(b, -l * 0.4); g.lineTo(b, l); g.lineTo(-b, l); g.lineTo(-b, -l * 0.4); g.fill(); }
       else { g.strokeStyle = color; g.globalAlpha = 0.6; g.beginPath(); g.moveTo(-4, -4); g.lineTo(4, 4); g.moveTo(4, -4); g.lineTo(-4, 4); g.stroke(); }
       g.restore();
     }
     for (const a of world.aircraft) {
       if (a.status !== 'alive' || a.deck >= 0 || (side && a.team !== side)) continue;
-      const [x, y] = at(a.position);
+      // Their own staff only know where a crew believes itself to be.
+      const [x, y] = at(side ? world.believed(a) : a.position);
       g.fillStyle = TEAM_COLORS[a.team];
       g.globalAlpha = 0.9;
-      const r = a.id === focus ? 4 : a.type === 'dauntless' ? 1.9 : 1.4;
+      const r = a.id === focus ? 4 : isFighter(a.type) ? 1.4 : 1.9;
       g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
       if (a.id === focus) { g.strokeStyle = '#f3efe2'; g.stroke(); }
       g.globalAlpha = 1;
@@ -93,9 +98,27 @@ export class Chart {
       g.globalAlpha = Math.max(0.35, 1 - age / 20);
       g.strokeRect(x - 11, y - 11, 22, 22);
       g.setLineDash([]);
-      if (big) { g.fillStyle = TEAM_COLORS[team]; g.textAlign = 'left'; g.fillText(`${side ? `${t.name}: ${t.carriers} carriers, ${t.escorts} escorts` : `${team === 'red' ? 'Red' : 'Blue'} plot`}, ${age < 1 ? 'fresh' : `${Math.round(age)} min old`}`, x + 15, y + (team === 'red' ? -4 : 10)); }
+      if (big) { g.fillStyle = TEAM_COLORS[team]; g.textAlign = 'left'; g.fillText(`${side ? `${t.name}: ${describe(t.makeup)}` : `${team === 'red' ? 'Red' : 'Blue'} plot`}, ${age < 1 ? 'fresh' : `${Math.round(age)} min old`}`, x + 15, y + (team === 'red' ? -4 : 10)); }
       g.globalAlpha = 1;
     }
+  }
+
+  /** Banks of cloud, drifting with the wind. One side sees only those near its own fleet. */
+  private clouds(g: CanvasRenderingContext2D, world: World, at: (p: { x: number; z: number }) => readonly [number, number], k: number): void {
+    const weather = world.weather!;
+    if (this.sky?.of !== weather) {
+      const image = document.createElement('canvas'), pixels = new ImageData(MAP.size, MAP.size);
+      image.width = image.height = MAP.size;
+      weather.map.forEach((c, i) => pixels.data.set([214, 222, 230, Math.round(c * 80)], i * 4));
+      image.getContext('2d')!.putImageData(pixels, 0, 0);
+      this.sky = { of: weather, image };
+    }
+    const half = (MAP.size * MAP.cell) / 2, [x, y] = at({ x: world.wind.x * world.time - half, z: world.wind.z * world.time - half });
+    g.save();
+    const flag = this.side && world.ships.find((s) => s.team === this.side && s.health > 0);
+    if (flag) { const [cx, cy] = at(flag.position); g.beginPath(); g.arc(cx, cy, 70000 * k, 0, 7); g.clip(); }
+    g.drawImage(this.sky.image, x, y, half * 2 * k, half * 2 * k);
+    g.restore();
   }
 
   /** The order being aimed: a search fan, a strike's track, or a new heading. */
