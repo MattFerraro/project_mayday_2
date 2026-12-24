@@ -81,6 +81,6 @@ the battle is over.
 
 ## Links
 
-`/?battle=42-opus-vs-sonnet` plays a recorded battle and `&t=30` starts it at minute 30. `/?mode=watch&seed=7` opens any
+`/?battle=51-opus-vs-sonnet` plays a recorded battle and `&t=30` starts it at minute 30. `/?mode=watch&seed=7` opens any
 other mode. Recordings replay only on the engine that made them, so a change that alters battles raises `SEASON` in
 `src/command/campaign.ts`, and recordings from earlier seasons drop off the menu.
